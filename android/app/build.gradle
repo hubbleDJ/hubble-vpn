@@ -1,0 +1,96 @@
+plugins {
+    id 'com.android.application' version '9.4.0'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
+}
+
+def channel = new Properties()
+rootProject.file('../release/channel.properties').withInputStream { channel.load(it) }
+
+android {
+    namespace 'dev.hvpn'
+    compileSdk { version = release(37) }
+    defaultConfig {
+        applicationId 'dev.hvpn'
+        minSdk 28
+        targetSdk 36
+        versionCode channel.build.toInteger()
+        versionName channel.version
+        buildConfigField 'String', 'UPDATE_PUBLIC_KEY', '"' + channel.publicKey + '"'
+    }
+    // Keep the installed signer for upgrades from the original locally distributed APK.
+    // Ordinary release builds stay unsigned unless the maintainer explicitly opts in.
+    buildTypes {
+        release {
+            if (providers.gradleProperty('hvpnLocalSigning').isPresent()) signingConfig signingConfigs.debug
+        }
+    }
+    buildFeatures { compose true; buildConfig true; resValues true }
+    flavorDimensions += 'backend'
+    productFlavors {
+        live {
+            dimension 'backend'
+            // Compose ships JNI helpers for other ABIs. Those devices must
+            // not install Live until we can also supply a matching engine.
+            ndk { abiFilters 'arm64-v8a' }
+            resValue 'string', 'app_name', 'Hvpn'
+        }
+        demo {
+            dimension 'backend'
+            applicationIdSuffix '.demo'
+            resValue 'string', 'app_name', 'Hvpn Демо'
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    liveImplementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    liveImplementation 'com.google.zxing:core:3.5.3'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+    implementation 'androidx.core:core-ktx:1.19.0'
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'androidx.compose.foundation:foundation:1.12.0'
+    implementation 'androidx.compose.ui:ui:1.12.0'
+    implementation 'androidx.compose.material3:material3:1.4.0'
+    implementation 'androidx.window:window:1.5.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.0'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// The Android loader runs the signed, installed PIE from nativeLibraryDir.
+// No extraction to writable storage and no native artifact in the demo.
+def nativeOutput = layout.buildDirectory.dir('generated/hvpn')
+android {
+    sourceSets.live.jniLibs.srcDir(nativeOutput.get().asFile)
+    sourceSets.live.jniLibs.srcDir(layout.buildDirectory.dir('generated/openvpn').get().asFile)
+    packaging.jniLibs {
+        useLegacyPackaging = true
+        keepDebugSymbols += ['**/libhvpn.so','**/libopenvpn.so']
+    }
+}
+def buildCore = tasks.register('buildHvpnCore', Exec) {
+    workingDir rootProject.file('engine')
+    def outFile = nativeOutput.get().file('arm64-v8a/libhvpn.so').asFile
+    inputs.files(fileTree(rootProject.file('engine')) { include '*.go','go.mod','go.sum' })
+    inputs.files(fileTree(rootProject.file('..')) {
+        include 'core/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go',
+                'catalog/*.go','go.mod','go.sum'
+    })
+    outputs.file(outFile)
+    environment 'CGO_ENABLED', '0'
+    environment 'GOOS', 'android'
+    environment 'GOARCH', 'arm64'
+    commandLine 'go','build','-mod=readonly','-trimpath','-ldflags=-s -w','-o',outFile,'.'
+}
+def buildOpenVPN = tasks.register('buildOpenVPN', Exec) {
+    workingDir rootProject.projectDir
+    inputs.file(rootProject.file('native/build-openvpn.sh'))
+    outputs.file(layout.buildDirectory.file('generated/openvpn/arm64-v8a/libopenvpn.so'))
+    commandLine 'sh','native/build-openvpn.sh'
+}
+tasks.configureEach {
+    if (name.startsWith('mergeLive') && name.endsWith('JniLibFolders')) dependsOn(buildCore,buildOpenVPN)
+}

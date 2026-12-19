@@ -1,0 +1,6 @@
+<resources>
+    <string name="vpn_title">Hubble VPN · Профили</string>
+    <string name="vpn_description">Серверы, задержка и управление подключениями</string>
+    <string name="auto_title">Hubble VPN · Автозапуск</string>
+    <string name="auto_description">Включение и отключение профилей с автоподключением</string>
+</resources>

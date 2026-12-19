@@ -1,0 +1,7 @@
+<resources>
+    <style name="Frost" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#101624</item>
+        <item name="android:colorAccent">#A3D4FF</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>

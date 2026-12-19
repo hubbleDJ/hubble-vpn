@@ -1,0 +1,20 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView android:layout_width="match_parent" android:layout_height="1dp" android:background="#324359"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="53dp" android:gravity="center_vertical">
+        <ImageView android:id="@+id/widget_icon" android:layout_width="40dp" android:layout_height="40dp"
+        android:padding="10dp" android:src="@drawable/i_shield" android:contentDescription="Профиль"/>
+        <LinearLayout android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content" android:orientation="vertical" android:paddingEnd="4dp">
+            <TextView android:id="@+id/widget_name" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="" android:textSize="14sp" android:textColor="#EFF6FF" android:textStyle="bold"/>
+            <TextView android:id="@+id/widget_status" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="" android:textSize="12sp" android:textColor="#AFBFD6" />
+        </LinearLayout>
+        <TextView android:id="@+id/widget_ping" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="" android:textSize="12sp" android:textColor="#DDEAF8" android:paddingEnd="4dp"/>
+        <ImageView android:id="@+id/widget_retry" android:layout_width="44dp" android:layout_height="44dp"
+        android:padding="12dp" android:src="@drawable/i_refreshcw" android:contentDescription="Переподключить"/>
+        <ImageView android:id="@+id/widget_toggle" android:layout_width="44dp" android:layout_height="44dp"
+        android:padding="12dp" android:src="@drawable/i_play" android:contentDescription="Подключить"/>
+    </LinearLayout>
+</LinearLayout>

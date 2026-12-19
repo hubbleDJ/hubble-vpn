@@ -1,0 +1,60 @@
+#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+[ "$3" = / ] || exit 1
+[ "$(uname -m)" = arm64 ] || exit 1
+[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 14 ] || exit 1
+uid=$(stat -f '%u' /dev/console)
+[ "$uid" -ge 501 ] && [ "$uid" -lt 2147483648 ] || exit 1
+label=ru.hvpn.desktop
+db=/var/db/$label
+app=/Applications/Hvpn.app
+for path in "$app" "$db" "$db/owner" /Library/PrivilegedHelperTools /Library/PrivilegedHelperTools/$label /Library/LaunchDaemons/$label.plist; do
+    [ ! -L "$path" ] || exit 1
+done
+for path in /Library/PrivilegedHelperTools/$label /Library/PrivilegedHelperTools/$label/*; do
+    [ ! -L "$path" ] || exit 1
+done
+if [ -e "$app" ]; then
+    [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = ru.hvpn.desktop.app ] || exit 1
+fi
+if [ -d "$db" ]; then
+    [ "$(stat -f '%u:%Lp' "$db")" = 0:700 ] && [ -f "$db/owner" ] || exit 1
+    [ "$(cat "$db/owner")" = "$uid" ] || exit 1
+fi
+for path in /Library/PrivilegedHelperTools/$label /Library/LaunchDaemons/$label.plist; do
+    if [ -e "$path" ]; then
+        [ -f "$db/owner" ] && [ "$(stat -f '%u' "$path")" = 0 ] || exit 1
+    fi
+done
+if launchctl print "system/$label" >/dev/null 2>&1; then
+    [ -f "$db/owner" ] || exit 1
+    # A previous upgrade may already have requested removal.
+    if ! launchctl bootout "system/$label"; then
+        echo "Hvpn: checking whether service removal is already in progress" >&2
+    fi
+fi
+# bootout returns before launchd releases the label. During teardown the
+# label can also disappear from print before the old processes have exited.
+# Allow ExitTimeOut (30s) plus a margin, including on a second install.
+remaining=45
+while launchctl print "system/$label" >/dev/null 2>&1 ||
+      pgrep -f '^/Library/PrivilegedHelperTools/ru[.]hvpn[.]desktop/hvpn-service (service|worker)$' >/dev/null; do
+    if [ "$remaining" -eq 0 ]; then
+        echo "Hvpn: the previous $label service did not stop in 45s. Aborting before file replacement." >&2
+        exit 1
+    fi
+    sleep 1
+    remaining=$((remaining - 1))
+done
+umask 077
+if [ ! -d "$db" ]; then
+    mkdir -m 700 "$db"
+    chown root:wheel "$db"
+fi
+tmp=$(mktemp "$db/uid.XXXXXXXX")
+printf '%s\n' "$uid" > "$tmp"
+chown root:wheel "$tmp"
+chmod 600 "$tmp"
+mv -f "$tmp" "$db/owner"

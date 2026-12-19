@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+[ "$3" = / ] || exit 1
+label=ru.hvpn.desktop
+bin=/Library/PrivilegedHelperTools/$label
+plist=/Library/LaunchDaemons/$label.plist
+[ -d "$bin" ] && [ ! -L "$bin" ] && [ "$(stat -f '%u' "$bin")" = 0 ] || exit 1
+chmod 755 "$bin"
+for path in "$bin/hvpn-service" "$bin/openvpn" "$bin/xray" "$bin/management.pyz" "$plist"; do
+    [ -f "$path" ] && [ ! -L "$path" ] && [ "$(stat -f '%u' "$path")" = 0 ] || exit 1
+    chown root:wheel "$path"
+done
+chmod 755 "$bin/hvpn-service" "$bin/openvpn" "$bin/xray"
+chmod 644 "$plist" "$bin/management.pyz"
+plutil -lint "$plist"
+uid=$(cat "/var/db/$label/owner")
+run=/var/run/$label
+# A delayed launchd removal can still return EIO just after print stops
+# finding the old job. Retry only that failure, with a finite deadline.
+remaining=40
+until launchctl bootstrap system "$plist"; do
+    status=$?
+    if [ "$status" -ne 5 ] || [ "$remaining" -eq 0 ]; then
+        echo "Hvpn: launchctl bootstrap failed for $label (exit $status)" >&2
+        exit 1
+    fi
+    if launchctl print "system/$label" >/dev/null 2>&1 && "$bin/hvpn-service" check-service; then
+        break
+    fi
+    sleep 1
+    remaining=$((remaining - 1))
+done
+# Socket files may survive a forced shutdown. Wait for a live worker to
+# answer without opening an application session or starting routing.
+remaining=20
+while [ "$remaining" -gt 0 ]; do
+    if launchctl print "system/$label" >/dev/null 2>&1 &&
+       [ -S "$run/api.sock" ] && [ ! -L "$run/api.sock" ] &&
+       [ -S "$run/openvpn.sock" ] && [ ! -L "$run/openvpn.sock" ] &&
+       [ "$(stat -f '%u:%Lp' "$run/api.sock")" = "$uid:600" ] &&
+       [ "$(stat -f '%u:%Lp' "$run/openvpn.sock")" = "$uid:600" ] &&
+       "$bin/hvpn-service" check-service; then
+        # Only retire legacy autostart once the new service is healthy.
+        # Leave running tunnels and both configuration directories untouched.
+        case "$uid" in ''|*[!0-9]*) exit 1 ;; esac
+        for target in "gui/$uid/ru.hvpn.daemon.$uid" "system/ru.hvpn.network.$uid"; do
+            if launchctl print "$target" >/dev/null 2>&1; then
+                launchctl disable "$target"
+            fi
+        done
+        exit 0
+    fi
+    sleep 1
+    remaining=$((remaining - 1))
+done
+echo "Hvpn: $label was registered but its worker or sockets did not become ready" >&2
+exit 1

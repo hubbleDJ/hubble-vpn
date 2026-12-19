@@ -1,0 +1,28 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:gravity="center_vertical"
+    android:background="@drawable/widget_bg" android:paddingHorizontal="8dp"
+    android:orientation="vertical" android:paddingVertical="4dp">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical">
+        <LinearLayout android:id="@+id/widget_open" android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content" android:gravity="center_vertical">
+            <ImageView android:id="@+id/widget_logo" android:layout_width="40dp" android:layout_height="40dp"
+        android:padding="6dp" android:src="@drawable/hvpn" android:contentDescription="Открыть Hubble VPN"/>
+            <TextView android:id="@+id/widget_title" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="Hubble VPN" android:textSize="16sp" android:textColor="#F2F6FF" android:textStyle="bold"/>
+            <TextView android:id="@+id/widget_count" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="" android:textSize="13sp" android:textColor="#B3C4DC" android:layout_marginStart="8dp"/>
+        </LinearLayout>
+        <ImageView android:id="@+id/widget_power" android:layout_width="48dp" android:layout_height="48dp"
+        android:padding="13dp" android:src="@drawable/i_power" android:contentDescription="Автоподключение"/>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/widget_list" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+    <TextView android:id="@+id/widget_empty" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="Открыть приложение" android:textSize="14sp" android:textColor="#AFBFD6" android:padding="10dp"/>
+    <LinearLayout android:id="@+id/widget_pages" android:layout_width="match_parent" android:layout_height="44dp" android:gravity="center">
+        <ImageView android:id="@+id/widget_prev" android:layout_width="44dp" android:layout_height="44dp"
+        android:padding="12dp" android:src="@drawable/i_arrowleft" android:contentDescription="Предыдущие профили"/>
+        <TextView android:id="@+id/widget_position" android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:singleLine="true" android:ellipsize="end" android:text="" android:textSize="13sp" android:textColor="#B3C4DC" android:paddingHorizontal="12dp"/>
+        <ImageView android:id="@+id/widget_next" android:layout_width="44dp" android:layout_height="44dp"
+        android:padding="12dp" android:src="@drawable/i_chevronright" android:contentDescription="Следующие профили"/>
+    </LinearLayout>
+</LinearLayout>

@@ -1,0 +1,138 @@
+package desktop
+
+import (
+	"hvpn/core"
+	"strings"
+	"time"
+)
+
+func (b *board) busy(prefix, id string) bool {
+	for key := range b.jobs {
+		fields := strings.SplitN(key, ":", 3)
+		if strings.HasPrefix(fields[0], prefix) && (id == "" || id == fields[1]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *board) maintain() {
+	timer := time.NewTicker(2 * time.Second)
+	defer timer.Stop()
+	startup := b.activated()
+	var refreshed, geoAttempt time.Time
+	for {
+		b.mu.Lock()
+		if b.ctx.Err() != nil {
+			b.mu.Unlock()
+			return
+		}
+		if b.activated() && len(b.pub.State) > 0 {
+			now := time.Now()
+			settings := b.pub.prefs.Settings
+			b.a.mu.Lock()
+			link, mode := b.a.tun, b.a.mode
+			active := link != nil
+			paused := b.a.rollback != nil
+			b.a.mu.Unlock()
+			first := startup
+			if startup {
+				for _, p := range b.pub.prefs.Profiles {
+					if p.AutoConnect {
+						b.wanted[p.ID] = true
+					}
+				}
+				startup = false
+			}
+			connecting := false
+			for _, p := range b.pub.prefs.Profiles {
+				id := p.ID
+				k, st := b.status(id)
+				if active && !paused && k != nil && (st.State == core.Connected || st.State == core.Reconnecting && st.SessionID != 0) {
+					b.monitorExit(k, link, mode, id, st, now)
+				} else {
+					b.forgetExit(id)
+				}
+				if id == core.General && !paused && !active && b.wanted[id] && now.After(b.retry[id]) && !b.busy("stop-routing", "") && !b.busy("start-routing", "") {
+					b.retry[id] = now.Add(30 * time.Second)
+					b.submit(commandData{Action: "start-routing", ProfileID: core.General}, true)
+					connecting = true
+				}
+				if id != core.General {
+					b.remember(id, "engine_lost")
+					if st.State == core.Connecting || b.busy("connect", id) || b.busy("reconnect", id) || b.busy("auth", id) {
+						connecting = true
+						continue
+					}
+					if !paused && b.wanted[id] && st.SessionID == 0 && now.After(b.retry[id]) && !b.busy("disconnect", id) && !b.busy("stop-routing", "") {
+						if b.needsAuth(id) {
+							b.waitAuth[id] = true
+							delete(b.wanted, id)
+							continue
+						}
+						b.retry[id] = now.Add(30 * time.Second)
+						if _, msg := b.submit(commandData{Action: "reconnect-profile", ProfileID: id, restore: first}, true); msg == "" {
+							connecting = true
+						}
+					}
+				}
+				if !active || st.State != core.Connected || b.busy("ping-", id) || b.busy("check-access", id) {
+					continue
+				}
+				interval := time.Duration(settings.PingIntervalSeconds) * time.Second
+				if p.Type != "subscription" {
+					interval = min(45*time.Second, interval)
+				}
+				if now.Sub(b.measured[id]) < interval {
+					continue
+				}
+				if p.Type == "subscription" && !b.measured[id].IsZero() && b.busy("refresh-", id) {
+					continue
+				}
+				b.measured[id] = now
+				b.submit(commandData{Action: "ping-profile", ProfileID: id}, true)
+			}
+			// First restore saved successes. Download subscriptions only after the
+			// initial attempts have settled, and schedule the next batch from there.
+			if !paused && !connecting && !b.busy("refresh-", "") && now.Sub(refreshed) >= time.Duration(settings.SubscriptionRefreshMinutes)*time.Minute {
+				seen := map[string]bool{}
+				for _, p := range b.pub.prefs.Profiles {
+					ids := map[string]bool{}
+					for _, c := range p.Configs {
+						if c.Kind == "url" && c.Enabled && c.SourceConfigured && !seen[c.SourceID] {
+							ids[c.ID] = true
+							if c.SourceID != "" {
+								seen[c.SourceID] = true
+							}
+						}
+					}
+					if len(ids) > 0 {
+						b.submit(commandData{Action: "refresh-profile", ProfileID: p.ID, refreshIDs: ids}, true)
+					}
+				}
+				refreshed = now
+			}
+			due, _ := b.pub.Geo["nextCheckAt"].(float64)
+			if !paused && !connecting && now.UnixMilli() >= int64(due) && now.Sub(geoAttempt) > 15*time.Minute && !b.busy("refresh-geodata", "") {
+				geoAttempt = now
+				b.submit(commandData{Action: "refresh-geodata"}, true)
+			}
+		}
+		b.mu.Unlock()
+		select {
+		case <-timer.C:
+		case <-b.ctx.Done():
+			return
+		}
+	}
+}
+func (b *board) needsAuth(id string) bool {
+	b.a.mu.Lock()
+	defer b.a.mu.Unlock()
+	for _, row := range b.a.meta {
+		if row.ID == id {
+			return row.NeedsLogin
+		}
+	}
+	return false
+}
