@@ -185,14 +185,35 @@ type monitor struct {
 	cancel  context.CancelFunc
 	mu      sync.Mutex
 	samples map[string]sample
+	retries map[string]time.Time
 	pending []observation
 	force   map[string]uint64
+}
+
+func (m *monitor) setRetry(id string, at time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if at.IsZero() {
+		delete(m.retries, id)
+		return
+	}
+	if m.retries == nil {
+		m.retries = make(map[string]time.Time)
+	}
+	m.retries[id] = at
 }
 
 func (m *monitor) publish(s *core.Status, out *response) {
 	m.mu.Lock()
 	v := m.samples[s.ProfileID]
+	retryAt := m.retries[s.ProfileID]
 	m.mu.Unlock()
+	if s.State == core.Failed && !retryAt.IsZero() {
+		if out.RetryInSeconds == nil {
+			out.RetryInSeconds = make(map[string]int)
+		}
+		out.RetryInSeconds[s.ProfileID] = max(0, int((time.Until(retryAt)+time.Second-1)/time.Second))
+	}
 	if s.SessionID == 0 || v.session != s.SessionID {
 		return
 	}
@@ -250,17 +271,23 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	var nextIP, nextProbe, retryAt time.Time
-	retryDelay := 30 * time.Second
+	var retryDelay time.Duration
+	backoff := func() {
+		retryDelay = core.RetryDelay(retryDelay)
+		retryAt = time.Now().Add(retryDelay)
+		m.setRetry(p.ID, retryAt)
+	}
 	retryable := false
 	for _, n := range p.Nodes {
 		if !n.Disabled {
 			item, ok := d.nodes[n.ID]
 			retryable = ok && item.home == nil && item.vpn == nil
-			break
+			if !retryable {
+				break
+			}
 		}
 	}
 	var v sample
-	failures := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -271,29 +298,35 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 		if err != nil {
 			return
 		}
-		if retryable && st.State == core.Failed {
-			if retryAt.IsZero() {
-				retryAt = time.Now().Add(retryDelay)
-			} else if !time.Now().Before(retryAt) {
-				if m.retrySubscription(ctx, c, p.ID, sites) != nil {
-					retryDelay = min(2*retryDelay, 5*time.Minute)
+		if retryable && st.State == core.Failed && st.LastError != core.ErrAuth.Error() {
+			if !time.Now().Before(retryAt) {
+				m.setRetry(p.ID, time.Time{})
+				err := m.retrySubscription(ctx, c, p.ID, sites)
+				if ctx.Err() != nil {
+					return
 				}
-				retryAt = time.Time{}
+				now, _ := c.Status(p.ID)
+				if err != nil && now.State == core.Failed && now.LastError != core.ErrAuth.Error() {
+					backoff()
+				} else {
+					retryAt, retryDelay = time.Time{}, 0
+				}
 			}
 			continue
 		}
-		retryAt = time.Time{}
-		retryDelay = 30 * time.Second
+		if !retryAt.IsZero() {
+			retryAt, retryDelay = time.Time{}, 0
+			m.setRetry(p.ID, retryAt)
+		}
 		if st.State != core.Connected {
 			continue
 		}
 		dial := profileDialer{c, p.ID, st.SessionID}
 		if st.SessionID != v.session {
 			v = sample{session: st.SessionID}
-			failures = 0
 			nextIP = time.Time{}
 			nextProbe = st.ConnectedAt.Add(time.Duration(cfg.PingIntervalSeconds) * time.Second)
-			if retryable && st.FirstReady && st.Measured && len(p.Nodes) > 1 && time.Since(st.ConnectedAt) < 10*time.Second {
+			if retryable && st.FirstReady && time.Now().Before(nextProbe) && st.Measured && len(p.Nodes) > 1 && time.Since(st.ConnectedAt) < 10*time.Second {
 				sweep, end := context.WithTimeout(ctx, 45*time.Second)
 				changed := m.reviewWithChecks(sweep, c, p, st, cfg, sites, st.Latency, false, true, nil)
 				end()
@@ -314,7 +347,6 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 		}
 		if m.takeReview(p.ID, st.SessionID) {
 			nextProbe = time.Time{}
-			failures = 1
 		}
 		if (item.home != nil || item.vpn != nil) && len(sites) > 0 && time.Now().After(nextProbe) {
 			// A work tunnel may only provide private services. Do not test
@@ -329,7 +361,7 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 			m.record(event)
 			nextProbe = time.Now().Add(time.Duration(cfg.PingIntervalSeconds) * time.Second)
 		}
-		if item.home == nil && item.vpn == nil && time.Now().After(nextProbe) {
+		if retryable && !time.Now().Before(nextProbe) {
 			check, stop := context.WithTimeout(ctx, 10*time.Second)
 			ms, err := d.verify(check, dial)
 			event := observation{Profile: p.ID, Node: st.NodeID, Millis: ms.Milliseconds()}
@@ -359,13 +391,6 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 			}
 			if ok {
 				v.latency = ms
-				failures = 0
-			} else {
-				failures++
-			}
-			if failures == 1 {
-				nextProbe = time.Now().Add(10 * time.Second)
-				continue
 			}
 			sweep, end := context.WithTimeout(ctx, 45*time.Second)
 			switched := m.reviewWithChecks(sweep, c, p, st, cfg, sites, ms, !ok, false, measured)
@@ -375,6 +400,9 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 			}
 			if !switched && !ok {
 				c.FailSession(p.ID, st.SessionID)
+				if now, err := c.Status(p.ID); err == nil && now.State == core.Failed {
+					backoff()
+				}
 			}
 			nextProbe = time.Now().Add(time.Duration(cfg.PingIntervalSeconds) * time.Second)
 		}
@@ -398,9 +426,15 @@ func reviewCandidates(ctx context.Context, c *core.Core, p core.Profile, st core
 }
 func (m *monitor) reviewWithChecks(ctx context.Context, c *core.Core, p core.Profile, st core.Status, cfg settings, sites []string, ms time.Duration, failed, first bool, measured map[string]int64) bool {
 	checks := m.candidates(p.ID, sites)
+	if failed {
+		// Race real opens immediately. The routine latency sweep below
+		// waits for the entire pool and is only useful for a healthy link.
+		err := c.Failover(ctx, p.ID, st.SessionID, checks)
+		return err == nil || errors.Is(err, core.ErrCleanup)
+	}
 	threshold := time.Duration(cfg.SwitchThresholdMs) * time.Millisecond
 	slow := ms > threshold
-	cooldown := !first && !failed && !slow && time.Since(st.ConnectedAt) < time.Duration(cfg.SwitchCooldownSeconds)*time.Second
+	cooldown := !first && !slow && time.Since(st.ConnectedAt) < time.Duration(cfg.SwitchCooldownSeconds)*time.Second
 	var current core.Node
 	for _, n := range p.Nodes {
 		if n.ID == st.NodeID {
@@ -420,7 +454,7 @@ func (m *monitor) reviewWithChecks(ctx context.Context, c *core.Core, p core.Pro
 		}
 		// Refresh the other enabled primary nodes even during cooldown. A
 		// measurement alone does not make a node eligible to take over.
-		eligible := !cooldown && (failed || slow || current.Archive && !n.Archive ||
+		eligible := !cooldown && (slow || current.Archive && !n.Archive ||
 			n.Archive == current.Archive && (n.Priority > current.Priority || first && n.Priority == current.Priority))
 		if !eligible && (n.Archive || first || measured != nil) {
 			continue
@@ -449,10 +483,10 @@ func (m *monitor) reviewWithChecks(ctx context.Context, c *core.Core, p core.Pro
 			if !eligible {
 				return
 			}
-			if !failed && !current.Archive && n.Archive && dt > threshold {
+			if !current.Archive && n.Archive && dt > threshold {
 				return
 			}
-			if err != nil || !failed && dt > limit || first && !slow && n.Archive == current.Archive && n.Priority == current.Priority && dt >= ms {
+			if err != nil || dt > limit || first && !slow && n.Archive == current.Archive && n.Priority == current.Priority && dt >= ms {
 				return
 			}
 			tier := 0
@@ -499,9 +533,6 @@ func (m *monitor) reviewWithChecks(ctx context.Context, c *core.Core, p core.Pro
 		}
 		if tier >= 2 {
 			cap = limit
-			if failed {
-				cap = 0
-			}
 		}
 		if c.ReplaceRanked(ctx, p.ID, st.SessionID, ids, cap, checks) == nil {
 			return true

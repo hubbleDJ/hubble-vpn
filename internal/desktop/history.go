@@ -146,6 +146,7 @@ func (b *board) remember(id, reason string) {
 		b.last[id] = st
 		return
 	}
+	b.clearRetry(id)
 	if st.SessionID == 0 {
 		b.forgetExit(id)
 	} else if x := b.exits[id]; x != nil {

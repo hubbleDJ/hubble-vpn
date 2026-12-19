@@ -69,6 +69,12 @@ func (b *board) currentCapture() *capture {
 }
 
 func (b *board) ping(ctx context.Context, p profile, cid, sid string) (object, string) {
+	return b.pingSubscription(ctx, p, cid, sid, false)
+}
+
+// The scheduler probes the active node before measuring unrelated servers.
+// Manual measurements still produce the complete requested report.
+func (b *board) pingSubscription(ctx context.Context, p profile, cid, sid string, automatic bool) (object, string) {
 	link := b.currentCapture()
 	k, start := b.status(p.ID)
 	if k == nil {
@@ -95,7 +101,24 @@ func (b *board) ping(ctx context.Context, p profile, cid, sid string) (object, s
 		sites.Add(1)
 		go func() { defer sites.Done(); b.activeSites(ctx, k, p, start) }()
 	}
-	count, available := b.measure(ctx, k, p.ID, primary, cfg)
+	var count, available int
+	if automatic && full && start.State == core.Connected {
+		for i, n := range primary {
+			if n.ID != start.NodeID {
+				continue
+			}
+			count, available = b.measure(ctx, k, p.ID, primary[i:i+1], cfg)
+			primary = append(primary[:i], primary[i+1:]...)
+			sites.Wait()
+			if b.recoverUnhealthy(ctx, k, start) {
+				return object{"checkedCount": count, "availableCount": available}, ""
+			}
+			break
+		}
+	}
+	n, ok := b.measure(ctx, k, p.ID, primary, cfg)
+	count += n
+	available += ok
 	sites.Wait()
 	// Finish the primary decision before starting any archive probes.
 	if ctx.Err() == nil {
@@ -117,6 +140,48 @@ func (b *board) ping(ctx context.Context, p profile, cid, sid string) (object, s
 		return result, "Нет ответивших серверов."
 	}
 	return result, ""
+}
+
+// Return true when the check is stale or recovery supersedes optimization.
+func (b *board) recoverUnhealthy(ctx context.Context, k *core.Core, start core.Status) bool {
+	id := start.ProfileID
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	live, st := b.status(id)
+	if ctx.Err() != nil || live != k || !b.wanted[id] || st.State != core.Connected || start.SessionID != st.SessionID {
+		return true
+	}
+	p := b.pub.prefs.profile(id)
+	_, current := b.ranked(p, st.NodeID)
+	if !current.failed && !b.failedSite(p) {
+		b.clearRetry(id)
+		return false
+	}
+	current.ID, current.failed = st.NodeID, true
+	var review accessReview
+	b.mu.Unlock()
+	err := k.Failover(ctx, id, st.SessionID, review.checks(p))
+	b.mu.Lock()
+	live, after := b.status(id)
+	if ctx.Err() != nil || live != k || !b.wanted[id] {
+		return true
+	}
+	if b.recordRejected(id, &review, &current, nil) {
+		b.flush()
+	}
+	if err == nil || errors.Is(err, core.ErrCleanup) {
+		if results, ok := review.results[after.NodeID]; ok && after.SessionID != st.SessionID {
+			b.remember(id, "auto")
+			b.publishAccess(id, results)
+			b.measured[id] = time.Now()
+		}
+	} else if after.SessionID == st.SessionID && after.State == core.Connected {
+		// Keep routing through the existing tunnel until a replacement
+		// passes. Recheck sooner than the normal latency interval.
+		delete(b.measured, id)
+		b.scheduleRetry(p, 0)
+	}
+	return true
 }
 
 func (b *board) pingSource(ctx context.Context, sourceID, serverID string) (object, string) {

@@ -39,6 +39,7 @@ type profile struct {
 	pending     *attempt
 	lastError   string
 	lastSuccess string
+	cursor      recoveryCursor
 }
 
 type attempt struct {
@@ -202,6 +203,15 @@ func (c *Core) ReplaceRanked(ctx context.Context, id string, session uint64, nod
 	return c.connect(ctx, id, Selection{Reconnect: true, Candidates: checks}, session, nodes, limit)
 }
 
+// Failover races independent proxy sessions after a failed health check.
+// A stale check cannot replace a different session or undo a disconnect.
+func (c *Core) Failover(ctx context.Context, id string, session uint64, checks CandidateChecks) error {
+	if session == 0 || checks.Verify == nil {
+		return ErrUnknown
+	}
+	return c.connect(ctx, id, Selection{Reconnect: true, FirstReady: true, Candidates: checks}, session, nil, 0)
+}
+
 func (c *Core) connect(ctx context.Context, id string, opts Selection, session uint64, ranked []string, limit time.Duration) error {
 	checks := opts.Candidates
 	if opts.Check != nil {
@@ -236,8 +246,11 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 	defer cancel()
 	c.nextID++
 	a := &attempt{id: c.nextID, cancel: cancel, checks: checks, parallel: opts.Candidates.Verify != nil}
-	a.fast = opts.FirstReady && a.parallel && p.active == nil && session == 0
+	a.fast = opts.FirstReady && a.parallel && (p.active == nil || session != 0)
 	plan, spec := c.selectionPlan, &profile{id: p.id, nodes: p.nodes}
+	if a.fast && (session != 0 || p.lastError != "" && opts.SavedNode == "") {
+		spec.lastSuccess, spec.cursor = p.lastSuccess, p.cursor
+	}
 	if opts.FirstReady && a.parallel {
 		a.report = func(s SelectionProgress) {
 			a.progress.Store(&s)
@@ -257,7 +270,9 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 
 	var e *egress
 	var err error
-	if session != 0 {
+	if a.fast {
+		e, err = plan.firstReady(ctx, spec, a, opts)
+	} else if session != 0 {
 		var choices []candidate
 		for _, node := range ranked {
 			for _, n := range spec.nodes {
@@ -268,8 +283,6 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 			}
 		}
 		e, err = plan.tryRanked(ctx, spec, a, choices, limit, nil)
-	} else if a.fast {
-		e, err = plan.firstReady(ctx, spec, a, opts)
 	} else {
 		// With a live session, retain ranked replacement, but reserve
 		// time for opening the replacement even on a large catalog.
@@ -304,6 +317,9 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 		}
 	}
 	if err != nil {
+		if a.fast && !errors.Is(err, context.Canceled) {
+			p.cursor = spec.cursor
+		}
 		// A targeted Replace must also preserve ErrLost if watch observed
 		// the original connection disappearing during the attempt.
 		if session == 0 && !errors.Is(err, context.Canceled) {
@@ -316,7 +332,9 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 		return err
 	}
 	old := p.active
-	e.firstReady = a.fast
+	// Do not immediately optimize back to the just-failed server.
+	e.firstReady = a.fast && spec.lastSuccess == ""
+	p.cursor = recoveryCursor{}
 	p.active = e
 	p.lastError = ""
 	p.lastSuccess = e.choice.node.ID
@@ -363,6 +381,7 @@ func (p *profile) detach() *egress {
 	}
 	old := p.active
 	p.active = nil
+	p.cursor = recoveryCursor{}
 	p.lastError = ""
 	return old
 }

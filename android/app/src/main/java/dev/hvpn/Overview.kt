@@ -66,7 +66,9 @@ import androidx.compose.ui.unit.*
                 Dot(data.running,9);H(9)
                 T(when {
                     !data.running -> "Маршрутизация выключена"
-                    data.vpn.any { it.failed } -> "Есть ошибки подключения"
+                    data.vpn.any { it.failed && !it.retrying && it.retryStage==null } -> "Есть ошибки подключения"
+                    data.vpn.any { it.failed } -> "Часть трафика заблокирована"
+                    data.vpn.any { it.retrying } -> "Поиск сервера"
                     !vm.client.demo && data.active.isEmpty() -> "Прямое соединение"
                     else -> "Маршрутизация активна"
                 },
@@ -224,7 +226,7 @@ import androidx.compose.ui.unit.*
         else -> null
     }
     Dot(p.connected,5);H(6)
-    T(phase ?: p.status,size,when {phase!=null->Accent;p.connected->Good;p.failed && !p.retrying->Bad;else->Muted})
+    T(phase ?: p.status,size,when {phase!=null || p.retrying->Accent;p.connected->Good;p.failed->Bad;else->Muted})
 }
 @Composable private fun HomeLink(icon:Int,title:String,link:String,page:Page) {
     val vm=Model.current

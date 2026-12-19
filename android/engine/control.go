@@ -70,6 +70,7 @@ type response struct {
 	ExitAt          map[string]int64 `json:",omitempty"`
 	Sites           []siteCheck      `json:",omitempty"`
 	Observations    []observation    `json:",omitempty"`
+	RetryInSeconds  map[string]int   `json:",omitempty"`
 	RejectedProfile string           `json:",omitempty"`
 	Rejected        []rejectedNode   `json:",omitempty"`
 	PushNode        string           `json:",omitempty"`

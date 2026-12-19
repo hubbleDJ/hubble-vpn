@@ -24,7 +24,7 @@ data class Profile(val id: String, val name: String, val icon: Int, val type: St
     val hasSelection get()=!direct && sources.firstOrNull()?.family=="Подписки"
     val status get() = when {
         retrying -> retryStage ?: "Повторное подключение…"
-        failed -> "Ошибка · блокировка"
+        failed -> retryStage ?: "Ошибка · блокировка"
         direct && connected -> "Правила активны"
         direct -> "Напрямую"
         connected -> "Подключён"

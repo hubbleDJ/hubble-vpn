@@ -182,7 +182,12 @@ class Backend(private val app: Application) : Client {
                 val failed=running && (retry || status?.optString("State")=="failed")
                 if(p.connected && failed) switches+=Event(p.id,LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM HH:mm")),
                     "Потеря соединения","Трафик профиля заблокирован",true)
-                val stage=status?.optJSONObject("Progress")?.takeIf { retry && it.optString("Stage").isNotEmpty() }?.let(::progressStage)
+                val wait=reply.optJSONObject("RetryInSeconds")?.optInt(p.id,-1) ?: -1
+                val stage=when {
+                    retry -> status?.optJSONObject("Progress")?.takeIf { it.optString("Stage").isNotEmpty() }?.let(::progressStage)
+                    failed && wait>=0 -> if(wait==0) "Поиск сервера…" else "Повтор через $wait с"
+                    else -> null
+                }
                 if(p.retrying && failed && !retry) switches+=Event(p.id,LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM HH:mm")),
                     "Повторное подключение",rejectionReason(status.optString("LastError")),true)
                 return@map base.reset().copy(failed=failed,retrying=retry,retryStage=stage)
@@ -196,7 +201,8 @@ class Backend(private val app: Application) : Client {
             if(saved!=p.lastNode) remember=true
             if(p.connected && p.activeNodeId!=active) switches+=Event(p.id,LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM HH:mm")),
                 "Смена сервера",if(status.optBoolean("Archive")) "Выбран резерв из архива" else "Выбран основной сервер",false)
-            base.copy(connected=true,failed=false,retrying=false,retryStage=null,activeNodeId=active,lastNode=saved,stats=stats,latency=latency,maskedIp=ip,server=(node?.name ?: "—")+if(status.optBoolean("Archive"))" · резерв" else "",
+            val replacing=status.optString("State")=="reconnecting" && status.optJSONObject("Progress")?.optString("Stage").orEmpty().isNotBlank()
+            base.copy(connected=true,failed=false,retrying=replacing,retryStage=if(replacing)"Ищем замену…" else null,activeNodeId=active,lastNode=saved,stats=stats,latency=latency,maskedIp=ip,server=(node?.name ?: "—")+if(status.optBoolean("Archive"))" · резерв" else "",
                 duration="%02d:%02d:%02d".format(since/3600,since/60%60,since%60),
                 received=traffic(status.getLong("Received")),sent=traffic(status.getLong("Sent")))
         })

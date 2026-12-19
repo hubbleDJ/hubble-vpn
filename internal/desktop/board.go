@@ -94,6 +94,7 @@ type board struct {
 	jobs                    map[string]context.CancelFunc
 	wanted, waitAuth        map[string]bool
 	retry, measured         map[string]time.Time
+	retryDelay              map[string]time.Duration
 	restored                map[string]uint64
 	last                    map[string]core.Status
 	traffic, reports        map[string]object
@@ -102,7 +103,7 @@ type board struct {
 func newBoard(ctx context.Context, a *controller, home, program string) *board {
 	b := &board{exits: make(map[string]*exitStats), a: a, ctx: ctx, id: rand.Text(), dir: filepath.Join(home, ".hvpn-desktop"), program: program,
 		probes: map[string]object{}, access: map[string]object{}, latency: map[string]object{}, jobs: map[string]context.CancelFunc{},
-		wanted: map[string]bool{}, waitAuth: map[string]bool{}, retry: map[string]time.Time{}, measured: map[string]time.Time{},
+		wanted: map[string]bool{}, waitAuth: map[string]bool{}, retry: map[string]time.Time{}, retryDelay: map[string]time.Duration{}, measured: map[string]time.Time{},
 		restored: map[string]uint64{}, last: map[string]core.Status{}, traffic: map[string]object{}, reports: map[string]object{}, ops: []object{}}
 	if !a.service {
 		b.id = "local"
@@ -169,6 +170,7 @@ func (b *board) publish(pub publication) {
 	for id := range b.wanted {
 		if pub.prefs.profile(id).ID == "" {
 			delete(b.wanted, id)
+			b.clearRetry(id)
 		}
 	}
 	for key, v := range b.access {
@@ -371,7 +373,9 @@ func (b *board) envelope(op object, includeState bool) snapshot {
 			if progress := st.Progress; progress.Stage != "" {
 				row["selection"] = object{"stage": progress.Stage, "checked": progress.Checked, "total": progress.Total, "reason": describe(progress.Reason)}
 			}
-			if requested && p.ID != core.General && !on && m.State != "connecting" && !m.NeedsLogin {
+			if requested && p.Type == "subscription" && on && st.State == core.Reconnecting && st.Progress.Stage != "" {
+				row["recovery"] = object{"state": "connecting"}
+			} else if requested && p.ID != core.General && (!on || b.retryDelay[p.ID] != 0) && m.State != "connecting" && !m.NeedsLogin {
 				row["recovery"] = object{"state": "waiting", "retryInSeconds": max(0, int(time.Until(b.retry[p.ID]).Seconds()))}
 			}
 			if p.ID == core.General && active {

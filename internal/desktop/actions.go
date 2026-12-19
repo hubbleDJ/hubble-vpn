@@ -73,15 +73,21 @@ func (b *board) submit(d commandData, background bool) (object, string) {
 		}
 		if id == "" {
 			clear(b.wanted)
+			clear(b.retry)
+			clear(b.retryDelay)
 			clear(b.waitAuth)
 		} else {
 			delete(b.wanted, id)
 			delete(b.waitAuth, id)
+			b.clearRetry(id)
 		}
 	case "start-routing":
 		b.wanted[core.General] = true
 	case "connect", "reconnect", "auth", "reconnect-profile":
 		b.wanted[id] = true
+		if !background {
+			b.clearRetry(id)
+		}
 		delete(b.waitAuth, id)
 	}
 	ctx, cancel := context.WithCancel(b.ctx)
@@ -146,7 +152,7 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 		if p.Type != "subscription" {
 			return b.check(ctx, p, "", true)
 		}
-		return b.ping(ctx, p, d.ConfigID, d.ServerID)
+		return b.pingSubscription(ctx, p, d.ConfigID, d.ServerID, background && d.Action == "ping-profile")
 	case "check-access", "check-access-all":
 		return b.check(ctx, p, d.CheckID, false)
 	}
@@ -194,7 +200,7 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 			delete(b.wanted, id)
 			delete(b.waitAuth, id)
 		}
-		b.retry[id] = time.Now().Add(20 * time.Second)
+		b.scheduleRetry(p, 20*time.Second)
 		return nil, s.Notice
 	}
 	if (opening || action == "tun-on") && s.TUN != "" && !b.activated() {
@@ -210,6 +216,9 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 			b.flush()
 		}
 		if err != nil && !errors.Is(err, core.ErrCleanup) {
+			if ctx.Err() == nil {
+				b.scheduleRetry(p, 30*time.Second)
+			}
 			if msg := uplinkMessage(err); msg != "" {
 				return nil, msg
 			}
@@ -217,7 +226,6 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 				delete(b.wanted, id)
 				delete(b.waitAuth, id)
 			}
-			b.retry[id] = time.Now().Add(30 * time.Second)
 			if errors.Is(err, context.Canceled) {
 				return nil, "Подключение отменено."
 			}
@@ -226,6 +234,7 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 			}
 			return nil, describe(err.Error())
 		}
+		b.clearRetry(id)
 		b.remember(id, action)
 		_, st := b.status(id)
 		if st.SessionID != 0 && ctx.Err() == nil {

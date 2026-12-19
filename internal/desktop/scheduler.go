@@ -16,6 +16,24 @@ func (b *board) busy(prefix, id string) bool {
 	return false
 }
 
+// Caller holds b.mu. Only failed subscription attempts back off. Neither
+// an old successful connection nor a stopped profile should retain a timer.
+func (b *board) clearRetry(id string) {
+	delete(b.retry, id)
+	delete(b.retryDelay, id)
+}
+
+func (b *board) scheduleRetry(p profile, delay time.Duration) {
+	if p.Type == "subscription" {
+		if !b.wanted[p.ID] {
+			return
+		}
+		delay = core.RetryDelay(b.retryDelay[p.ID])
+		b.retryDelay[p.ID] = delay
+	}
+	b.retry[p.ID] = time.Now().Add(delay)
+}
+
 func (b *board) maintain() {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
@@ -64,15 +82,16 @@ func (b *board) maintain() {
 						connecting = true
 						continue
 					}
-					if !paused && b.wanted[id] && st.SessionID == 0 && now.After(b.retry[id]) && !b.busy("disconnect", id) && !b.busy("stop-routing", "") {
+					if !paused && b.wanted[id] && st.SessionID == 0 && !now.Before(b.retry[id]) && !b.busy("disconnect", id) && !b.busy("stop-routing", "") {
 						if b.needsAuth(id) {
 							b.waitAuth[id] = true
 							delete(b.wanted, id)
 							continue
 						}
-						b.retry[id] = now.Add(30 * time.Second)
 						if _, msg := b.submit(commandData{Action: "reconnect-profile", ProfileID: id, restore: first}, true); msg == "" {
 							connecting = true
+						} else {
+							b.scheduleRetry(p, 30*time.Second)
 						}
 					}
 				}
@@ -83,7 +102,7 @@ func (b *board) maintain() {
 				if p.Type != "subscription" {
 					interval = min(45*time.Second, interval)
 				}
-				if now.Sub(b.measured[id]) < interval {
+				if now.Sub(b.measured[id]) < interval || b.retryDelay[id] > 0 && now.Before(b.retry[id]) {
 					continue
 				}
 				if p.Type == "subscription" && !b.measured[id].IsZero() && b.busy("refresh-", id) {

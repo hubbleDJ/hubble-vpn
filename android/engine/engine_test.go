@@ -43,7 +43,8 @@ func TestImport(t *testing.T) {
 	}
 }
 
-func TestRealXraySession(t *testing.T) {
+func localVLESS(t *testing.T) (string, *xcore.Instance) {
+	t.Helper()
 	// Both ends live on loopback. No test credential or CA is part of the APK.
 	b := random(16)
 	b[6] = b[6]&15 | 64
@@ -62,12 +63,16 @@ func TestRealXraySession(t *testing.T) {
 	if e != nil {
 		t.Fatal("listener startup")
 	}
+	return fmt.Sprintf("vless://%s@127.0.0.1:%d?encryption=none&type=tcp#Lab", id, port), server
+}
+
+func TestRealXraySession(t *testing.T) {
+	source, server := localVLESS(t)
 	defer server.Close()
 	https := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "confirmed") }))
 	defer https.Close()
 	pool := x509.NewCertPool()
 	pool.AddCert(https.Certificate())
-	source := fmt.Sprintf("vless://%s@127.0.0.1:%d?encryption=none&type=tcp#Lab", id, port)
 	nodes, e := parse(source)
 	if e != nil {
 		t.Fatal(e)
@@ -109,6 +114,76 @@ func TestRealXraySession(t *testing.T) {
 		t.Fatal("bad tunnel response")
 	}
 }
+
+// Shut down one real VLESS endpoint and prove the monitor changes the
+// profile's egress and can still complete TLS over the surviving endpoint.
+func TestRealXrayFailover(t *testing.T) {
+	first, primary := localVLESS(t)
+	second, backup := localVLESS(t)
+	defer backup.Close()
+	defer func() {
+		if primary != nil {
+			primary.Close()
+		}
+	}()
+	check := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	defer check.Close()
+	pool := x509.NewCertPool()
+	pool.AddCert(check.Certificate())
+	nodes, err := parse(first + "\n" + second)
+	if err != nil || len(nodes) != 2 {
+		t.Fatal("expected two local endpoints")
+	}
+	d := &driver{nodes: map[string]descriptor{}, check: check.Listener.Addr().String(), tlsConfig: &tls.Config{RootCAs: pool, ServerName: "127.0.0.1"}}
+	p := core.Profile{ID: "test", Rules: []core.Rule{{Action: core.Via, Match: core.All}}}
+	for _, n := range nodes {
+		d.nodes[n.ID] = n
+		p.Nodes = append(p.Nodes, core.Node{ID: n.ID, Protocol: "VLESS", SharedProbe: true})
+	}
+	k, err := core.New(core.Config{Profiles: []core.Profile{p}, BlockOnFailure: true, ProbeTimeout: 3 * time.Second}, map[string]core.Driver{"VLESS": d}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	if err := k.Restore(ctx, p.ID, nodes[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := k.Status(p.ID)
+	if st.NodeID != nodes[0].ID {
+		t.Fatal("did not start on primary")
+	}
+	primary.Close()
+	primary = nil
+	m := &monitor{samples: map[string]sample{}}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.watch(ctx, k, d, p, settings{DisableIPCheck: true, PingIntervalSeconds: 2}, nil)
+	}()
+	defer func() { cancel(); <-done }()
+	for {
+		select {
+		case <-ctx.Done():
+			t.Fatal("no automatic replacement after primary shutdown")
+		case <-time.After(50 * time.Millisecond):
+			after, _ := k.Status(p.ID)
+			if after.NodeID != nodes[1].ID {
+				continue
+			}
+			route, err := k.Route("test.invalid")
+			if err != nil || route.Action != core.Via || route.SessionID != after.SessionID {
+				t.Fatal("replacement route was not published")
+			}
+			if _, err := d.verify(ctx, profileDialer{k, p.ID, after.SessionID}); err != nil {
+				t.Fatal("TLS over replacement failed")
+			}
+			return
+		}
+	}
+}
+
 func random(n int) []byte { b := make([]byte, n); rand.Read(b); return b }
 
 func TestTUNFormats(t *testing.T) {

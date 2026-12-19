@@ -11,6 +11,17 @@ class WidgetAndCatalogTest {
     private val snapshot=Snapshot(listOf(auto,manual,direct),library=listOf(source))
     private val remove=CatalogRemoval("shared","Europe",true,listOf("auto","manual"))
 
+    @Test fun recoveryKeepsStopAvailableAndShowsRetryState() {
+        val waiting=auto.copy(failed=true,retryStage="Повтор через 4 с")
+        val recovering=auto.copy(connected=true,retrying=true,retryStage="Ищем замену…")
+        for (profile in listOf(waiting,recovering)) {
+            assertEquals(profile.retryStage,profile.status)
+            val snapshotWithFailure=snapshot.copy(running=true,profiles=listOf(profile,manual,direct))
+            assertEquals(listOf(Request(Command.DISCONNECT,auto.id)),snapshotWithFailure.autoRequests(false))
+        }
+        assertEquals("Ошибка · блокировка",auto.copy(failed=true).status)
+    }
+
     @Test fun explicitGroupCommandsIgnoreManualAndPreserveRouting() {
         assertEquals(listOf(Request(Command.CONNECT,"auto")),snapshot.autoRequests(true))
         val active=snapshot.copy(running=true,profiles=listOf(auto.copy(connected=true),manual.copy(connected=true),direct))
