@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 enum UpdateError: Error {
-  case unavailable, invalid, missing, install
+  case unavailable, invalid, missing, install, interrupted, resetPartial
 }
 
 // Only the tag is used to construct the asset URL. Neither the UI nor the
@@ -41,42 +41,179 @@ struct AppRelease {
   }
 }
 
-private final class GitHubDownload: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+// One transfer per instance. URLSession serializes the delegate callbacks.
+// Write packets as they arrive so a broken connection leaves a usable prefix.
+private final class GitHubDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
   private let limit: Int
-  init(_ limit: Int) { self.limit = limit }
+  private let file: FileHandle?
+  private let offset: Int
+  private let report: @Sendable (Int) -> Void
+  private var received = 0
+  private var manifest = Data()
+  private var failure: Error?
+  private var completion: CheckedContinuation<Data, Error>?
+
+  init(_ limit: Int, file: FileHandle? = nil, offset: Int = 0,
+       report: @escaping @Sendable (Int) -> Void = { _ in }) {
+    self.limit = limit
+    self.file = file
+    self.offset = offset
+    self.report = report
+  }
+
+  private func headers(_ request: URLRequest) -> URLRequest {
+    var request = request
+    request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+    if offset > 0 { request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range") }
+    return request
+  }
 
   func urlSession(_ session: URLSession, task: URLSessionTask,
                   willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                   completionHandler: @escaping (URLRequest?) -> Void) {
-    let host = request.url?.host ?? ""
-    let trusted = host == "github.com" || host == "release-assets.githubusercontent.com" || host == "objects.githubusercontent.com"
-    completionHandler(trusted && request.url?.scheme == "https" ? request : nil)
+    guard let url = request.url, url.scheme == "https", url.user == nil, url.password == nil,
+          url.port == nil || url.port == 443,
+          ["github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"].contains(url.host ?? "")
+    else { completionHandler(nil); return }
+    completionHandler(headers(request))
   }
 
-  func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                  didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
-                  totalBytesExpectedToWrite: Int64) {
-    if totalBytesWritten > limit || totalBytesExpectedToWrite > limit { downloadTask.cancel() }
-  }
-  func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
-
-  func get(_ url: URL) async throws -> Data {
-    let config = URLSessionConfiguration.ephemeral
-    config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = limit <= 4096 ? 35 : 300
-    config.httpShouldSetCookies = false
-    config.urlCredentialStorage = nil
-    let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
-    defer { session.finishTasksAndInvalidate() }
-    let (path, response) = try await session.download(from: url, delegate: self)
-    defer { try? FileManager.default.removeItem(at: path) }
-    guard let http = response as? HTTPURLResponse else { throw UpdateError.unavailable }
-    if http.statusCode == 404 { throw UpdateError.missing }
-    guard http.statusCode == 200 else { throw UpdateError.unavailable }
-    guard let size = try path.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit else {
-      throw UpdateError.invalid
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                  completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+    do {
+      guard let http = response as? HTTPURLResponse else { throw UpdateError.unavailable }
+      let range = http.value(forHTTPHeaderField: "Content-Range")
+      switch http.statusCode {
+      case 200:
+        guard range == nil else { throw UpdateError.invalid }
+        received = 0
+      case 206 where file != nil:
+        guard offset > 0, range?.lowercased() == "bytes \(offset)-\(limit-1)/\(limit)" else { throw UpdateError.resetPartial }
+        received = offset
+      case 416: throw UpdateError.resetPartial
+      case 404: throw UpdateError.missing
+      case 408, 429, 500...599: throw file == nil ? UpdateError.unavailable : UpdateError.interrupted
+      default: throw UpdateError.unavailable
+      }
+      guard (http.value(forHTTPHeaderField:"Content-Encoding") ?? "identity").lowercased() == "identity",
+            response.expectedContentLength <= Int64(limit - received) else { throw UpdateError.invalid }
+      if let file {
+        if received == 0 { try file.truncate(atOffset: 0) }
+        try file.seek(toOffset: UInt64(received))
+        report(received * 100 / limit)
+      }
+      completionHandler(.allow)
+    } catch {
+      failure = error
+      completionHandler(.cancel)
     }
-    return try Data(contentsOf: path, options: .mappedIfSafe)
+  }
+
+  func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+    guard failure == nil else { return }
+    do {
+      guard data.count <= limit - received else {
+        try file?.truncate(atOffset: 0)
+        throw UpdateError.invalid
+      }
+      if let file { try file.write(contentsOf: data) } else { manifest.append(data) }
+      let before = received * 100 / limit
+      received += data.count
+      if before != received * 100 / limit { report(received * 100 / limit) }
+    } catch {
+      failure = error
+      dataTask.cancel()
+    }
+  }
+
+  func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+    defer { completion = nil }
+    if let issue = failure ?? error { completion?.resume(throwing: issue) }
+    else if file != nil && received != limit { completion?.resume(throwing: UpdateError.interrupted) }
+    else { completion?.resume(returning: manifest) }
+  }
+
+  func get(_ url: URL, configuration: URLSessionConfiguration = .ephemeral) async throws -> Data {
+    configuration.timeoutIntervalForRequest = 20
+    configuration.timeoutIntervalForResource = file == nil ? 35 : 300
+    configuration.httpShouldSetCookies = false
+    configuration.urlCredentialStorage = nil
+    configuration.urlCache = nil
+    let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
+    defer { session.finishTasksAndInvalidate() }
+    return try await withTaskCancellationHandler {
+      try await withCheckedThrowingContinuation { continuation in
+        completion = continuation
+        let task = session.dataTask(with: headers(URLRequest(url: url)))
+        task.resume()
+        if Task.isCancelled { task.cancel() }
+      }
+    } onCancel: {
+      session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+    }
+  }
+}
+
+struct PackageDownload {
+  let release: AppRelease
+  let folder: URL
+  var partial: URL { folder.appendingPathComponent("update-\(release.digest).part") }
+
+  private func retryable(_ error: Error) -> Bool {
+    if case UpdateError.interrupted = error { return true }
+    guard let urlError = error as? URLError else { return false }
+    return [.networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost,
+            .dnsLookupFailed, .timedOut, .dataNotAllowed, .badServerResponse, .cannotDecodeRawData].contains(urlError.code)
+  }
+
+  func run(configuration: URLSessionConfiguration = .ephemeral,
+           pause: (Int) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+           report: @escaping @Sendable (Int, Int) -> Void = { _,_ in }) async throws -> Data {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                            attributes: [.posixPermissions: 0o700])
+    let fd = open(partial.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_EXLOCK | O_NONBLOCK, 0o600)
+    guard fd >= 0 else { throw UpdateError.unavailable }
+    let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    defer { try? file.close() }
+    let delays = [1,2,4,8,16,30]
+    var retries = 0
+    var reset = false
+    while true {
+      try Task.checkCancellation()
+      let offset = Int(try file.seekToEnd())
+      if offset > release.size { try file.truncate(atOffset: 0); continue }
+      do {
+        if offset < release.size {
+          report(offset * 100 / release.size, 0)
+          let transfer = GitHubDownload(release.size, file: file, offset: offset) { report($0, 0) }
+          _ = try await transfer.get(release.url, configuration: configuration)
+        }
+        try Task.checkCancellation()
+        let data = try Data(contentsOf: partial)
+        do { try release.verify(data) }
+        catch {
+          try file.truncate(atOffset: 0)
+          guard offset > 0 && !reset else { throw error }
+          reset = true
+          continue
+        }
+        return data
+      } catch UpdateError.resetPartial {
+        try file.truncate(atOffset: 0)
+        guard offset > 0 && !reset else { throw UpdateError.invalid }
+        reset = true
+      } catch {
+        try Task.checkCancellation()
+        guard retryable(error) else { throw error }
+        let saved = Int(try file.seekToEnd())
+        if saved == release.size { continue }
+        guard retries < delays.count else { throw UpdateError.interrupted }
+        let seconds = delays[retries]
+        retries += 1
+        report(saved * 100 / release.size, seconds)
+        try await pause(seconds)
+      }
+    }
   }
 }
 
@@ -98,6 +235,7 @@ final class AppUpdates {
   }
 
   func request(_ action: String) async -> [String: Any] {
+    if action == "status" { return state() }
     guard !active, ["auto", "check", "install"].contains(action) else { return state() }
     #if PREVIEW_TEST
     return state()
@@ -113,7 +251,14 @@ final class AppUpdates {
       guard build > 0 else { throw UpdateError.invalid }
       if action == "install" {
         guard let release = available, release.build > build else { throw UpdateError.invalid }
-        let url = try await Self.prepare(release)
+        note = "Скачиваем установщик…"
+        let url = try await Self.prepare(release) { [weak self] percent, seconds in
+          Task { @MainActor in
+            guard let self, self.active else { return }
+            self.note = seconds > 0 ? "Загрузка прервалась на \(percent)%. Повтор через \(seconds) с." :
+              (percent == 100 ? "Проверяем установщик…" : "Скачиваем установщик · \(percent)%")
+          }
+        }
         guard NSWorkspace.shared.open(url) else { throw UpdateError.install }
         note = "Заверши установку в системном окне macOS."
       } else {
@@ -131,6 +276,7 @@ final class AppUpdates {
       switch error {
       case UpdateError.invalid: note = "Проверка подлинности не пройдена. Установка отменена."
       case UpdateError.missing: note = "Релиз пока недоступен. Повтори проверку позже."
+      case UpdateError.interrupted: note = "Загрузка прервалась. Нажми «Обновить», чтобы продолжить."
       case UpdateError.install: note = "Не удалось открыть установщик macOS."
       default: note = "Не удалось получить обновление с GitHub. Проверь подключение и повтори."
       }
@@ -144,20 +290,24 @@ final class AppUpdates {
     return try AppRelease(data, key: key)
   }
 
-  nonisolated static func download(_ release: AppRelease) async throws -> Data {
-    let data = try await GitHubDownload(release.size).get(release.url)
-    try release.verify(data)
+  nonisolated static func download(_ release: AppRelease,
+                                   report: @escaping @Sendable (Int, Int) -> Void = { _,_ in }) async throws -> Data {
+    let job = PackageDownload(release: release, folder: try cache())
+    let data = try await job.run(report: report)
+    try? FileManager.default.removeItem(at: job.partial)
     return data
   }
 
-  nonisolated static func prepare(_ release: AppRelease) async throws -> URL {
-    let data = try await download(release)
-    let root = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
-                                           appropriateFor: nil, create: true)
-    let folder = root.appendingPathComponent("ru.hvpn.desktop.app/Updates", isDirectory: true)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                            attributes: [.posixPermissions: 0o700])
-    let destination = folder.appendingPathComponent("Hubble-VPN.pkg")
+  private nonisolated static func cache() throws -> URL {
+    try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true)
+      .appendingPathComponent("ru.hvpn.desktop.app/Updates", isDirectory: true)
+  }
+
+  nonisolated static func prepare(_ release: AppRelease,
+                                  report: @escaping @Sendable (Int, Int) -> Void) async throws -> URL {
+    let data = try await download(release, report: report)
+    let destination = try cache().appendingPathComponent("Hubble-VPN.pkg")
     try data.write(to: destination, options: .atomic)
     return destination
   }

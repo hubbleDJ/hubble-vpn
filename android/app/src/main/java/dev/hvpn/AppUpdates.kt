@@ -16,10 +16,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.InputStream
-import java.net.URL
 import java.text.DateFormat
 import java.util.Date
-import javax.net.ssl.HttpsURLConnection
 
 private const val HALF_DAY=12*60*60*1000L
 
@@ -43,27 +41,15 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
     var progress by mutableIntStateOf(-1)
         private set
 
-    private fun <T> fetch(address:String,consume:(InputStream)->T):T {
-        var url=URL(address)
-        repeat(5) {
-            if(url.protocol!="https" || url.host !in setOf("github.com","release-assets.githubusercontent.com",
-                    "objects.githubusercontent.com") || url.userInfo!=null || url.port !in setOf(-1,443))throw InvalidUpdate()
-            val connection=url.openConnection() as HttpsURLConnection
-            try {
-                connection.instanceFollowRedirects=false
-                connection.useCaches=false
-                connection.connectTimeout=15000
-                connection.readTimeout=25000
-                connection.setRequestProperty("Accept-Encoding","identity")
-                when(connection.responseCode) {
-                    200 -> return connection.inputStream.use(consume)
-                    301,302,303,307,308 -> url=URL(url,connection.getHeaderField("Location")?:throw InvalidUpdate())
-                    404 -> throw FileNotFoundException()
-                    else -> throw java.io.IOException()
-                }
-            } finally { connection.disconnect() }
-        }
-        throw InvalidUpdate()
+    private fun <T> fetchManifest(consume:(InputStream)->T):T {
+        val connection=githubConnection(UpdateRelease.LATEST)
+        try {
+            return when(connection.responseCode) {
+                200 -> connection.inputStream.use(consume)
+                404 -> throw FileNotFoundException()
+                else -> throw java.io.IOException()
+            }
+        } finally { connection.disconnect() }
     }
 
     private fun runTask(message:String,task:suspend ()->Unit) {
@@ -76,6 +62,7 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
                 failed=true
                 note=when(e) {
                     is InvalidUpdate -> "Файл или подпись не прошли проверку. Установка отменена."
+                    is DownloadInterrupted -> if(progress>0) "Загрузка прервалась. Нажми «Скачать», чтобы продолжить." else "Не удалось скачать APK. Проверь подключение и повтори."
                     is FileNotFoundException -> "Релиз не найден. Повтори проверку позже."
                     is android.content.ActivityNotFoundException,is SecurityException ->
                         "На устройстве недоступен установщик. Проверь разрешения в настройках Android."
@@ -91,7 +78,7 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
         runTask("Проверяем GitHub…") {
             nextCheck=now+1800000L
             val latest=withContext(Dispatchers.IO) {
-                fetch(UpdateRelease.LATEST) { input ->
+                fetchManifest { input ->
                     val bytes=ByteArrayOutputStream()
                     val buffer=ByteArray(4096)
                     while(true) {
@@ -131,22 +118,24 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
         val target=release?:return
         runTask("Скачиваем и проверяем APK…") {
             ready=false
-            val job=currentCoroutineContext().job
             withContext(Dispatchers.IO) {
                 folder.mkdirs()
-                val part=File.createTempFile("update-",".apk",folder)
-                try {
-                    fetch(target.url) { source ->
-                        part.outputStream().use { out ->
-                            target.verify(source,out) { percent ->
-                                job.ensureActive()
-                                scope.launch { if(busy)progress=percent }
-                            }
+                val download=UpdateDownload(target,folder)
+                val part=download.run { percent,seconds ->
+                    withContext(Dispatchers.Main) {
+                        progress=percent
+                        note=when {
+                            seconds>0 -> "Загрузка прервалась. Повтор через $seconds с ·"
+                            percent==100 -> "Проверяем APK ·"
+                            else -> "Скачиваем APK ·"
                         }
                     }
-                    checkPackage(part,target)
-                    if(!part.renameTo(apk))throw java.io.IOException()
-                } finally { part.delete() }
+                }
+                try { checkPackage(part,target) } catch(e:InvalidUpdate) {
+                    part.delete()
+                    throw e
+                }
+                if(!part.renameTo(apk))throw java.io.IOException()
             }
             ready=true
             note="Подпись и файл проверены. Установка прервёт работу VPN."

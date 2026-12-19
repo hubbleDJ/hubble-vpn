@@ -376,7 +376,7 @@ function addEvent(title, detail = '') {
   events.unshift({title,detail,at:Date.now()});
   events.splice(30);
 }
-let updateInfo = {}, updateTask = '';
+let updateInfo = {}, updateTask = '', downloadNote = '';
 function updatesPage() {
   const {version,build,available,size,note,checked,failed}=updateInfo;
   const checking=updateTask==='check', downloading=updateTask==='install';
@@ -388,7 +388,7 @@ function updatesPage() {
       <div class="transfer-tools">
       <button class="button ${available?'':'primary'}" data-action="check-update" ${updateTask?'disabled':''}>${icon('refresh')}${checking?'Проверяем…':'Проверить'}</button>
       ${available?`<button class="button primary" data-action="install-update" ${updateTask?'disabled':''}>${downloading?'Скачиваем…':'Обновить · '+Math.ceil(size/1048576)+' МБ'}</button>`:''}</div></div>
-      <div role="status" class="${failed?'form-error':''}" aria-live="polite">${downloading?'Скачиваем и проверяем установщик…':checking?'Ищем новую версию на GitHub…':esc(note||'')}</div>
+      <div role="status" class="${failed?'form-error':''}" aria-live="polite">${downloading?esc(downloadNote||'Скачиваем и проверяем установщик…'):checking?'Ищем новую версию на GitHub…':esc(note||'')}</div>
       ${date?`<p class="form-note">${icon('clock')}Последняя проверка · ${esc(date)}</p>`:''}
       <p class="form-note">${icon('info')}Когда приложение открыто, оно проверяет GitHub каждые 12 часов. Скачивание начнётся по твоему запросу.</p>
       <p class="form-note">${icon('lock')}Перед запуском установщика проверим подпись релиза и сам файл. При установке VPN временно отключится.</p>
@@ -399,9 +399,21 @@ async function requestUpdate(action) {
   if(!handler||updateTask)return;
   if(action!=='auto') {updateTask=action;render();}
   const prior=updateInfo.available;
+  const progress=action==='install'?setInterval(async()=>{
+    const label=document.querySelector('#update-panel [role="status"]');
+    if(!label)return;
+    try {
+      const {note}=await handler.postMessage('status');
+      if(updateTask==='install' && note && note!==downloadNote) {
+        downloadNote=note;
+        label.textContent=note;
+      }
+    } catch { /* The install request reports the final result. */ }
+  },500):null;
   try { updateInfo=await handler.postMessage(action); }
   catch { updateInfo={...updateInfo,failed:true,note:'Не удалось проверить версию. Повтори попытку.'}; }
   finally {
+    if(progress!==null){clearInterval(progress);downloadNote='';}
     if(action!=='auto')updateTask='';
     if(currentRoute.page==='settings' && currentRoute.tab==='updates'||currentRoute.page==='main' && prior!==updateInfo.available)render();
   }
