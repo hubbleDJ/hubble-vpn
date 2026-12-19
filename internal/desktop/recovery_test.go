@@ -40,14 +40,15 @@ func TestAutomaticHealthCheckOutageAndRecovery(t *testing.T) {
 	}
 	_, before := b.status(p.ID)
 	cmd := commandData{Action: "ping-profile", ProfileID: p.ID}
-	for _, delay := range []time.Duration{2, 4, 8, 16, 30, 30} {
+	// An application outage with a healthy transport waits for the scheduled check.
+	{
 		b.measured[p.ID] = time.Now()
 		b.execute(t.Context(), cmd, p, true)
 		if _, st := b.status(p.ID); st.SessionID != before.SessionID || d.sessions["live"] == nil {
 			t.Fatal("lost the original route with no verified alternative")
 		}
-		if !b.measured[p.ID].IsZero() || b.retryDelay[p.ID] != delay*time.Second || b.retry[p.ID].IsZero() {
-			t.Fatal("missing bounded retry", b.retryDelay[p.ID])
+		if b.measured[p.ID].IsZero() || b.retryDelay[p.ID] != 0 || !b.retry[p.ID].IsZero() {
+			t.Fatal("outage caused a retry storm", b.retryDelay[p.ID])
 		}
 	}
 	d.partial["best"] = false

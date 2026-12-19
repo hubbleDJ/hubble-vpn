@@ -143,6 +143,7 @@ class Engine(private val app: Application, geoDir:File, private val onProgress:(
     private val child = ProcessBuilder(File(app.applicationInfo.nativeLibraryDir,"libhvpn.so").path)
         .directory(geoDir).apply {
             environment()["TMPDIR"]=work.path
+            environment()["HVPN_CHECKS_DIR"]=app.filesDir.absolutePath
             environment()["SSL_CERT_DIR"] = "/apex/com.android.conscrypt/cacerts:/system/etc/security/cacerts"
         }.redirectError(ProcessBuilder.Redirect.to(File("/dev/null"))).start()
     private val reader = child.inputStream.bufferedReader()

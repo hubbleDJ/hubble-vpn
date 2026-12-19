@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"hvpn/core"
+	"hvpn/internal/sitecheck"
 	"time"
 )
 
@@ -128,7 +129,12 @@ func (e *engine) access(ctx context.Context, r request, out *response) error {
 	if len(sites) == 0 {
 		return core.ErrConfig
 	}
-	out.Results, out.Sites = inspectSites(ctx, sites, profileDialer{e.core, r.Profile, session})
+	out.Results, out.Sites = inspect(ctx, sites, profileDialer{e.core, r.Profile, session}, sitecheck.Options{Full: true, Route: sitecheck.Routes(e.core, r.Profile)})
+	if session != 0 {
+		if live, err := e.core.Status(r.Profile); err != nil || live.SessionID != session {
+			return core.ErrLost
+		}
+	}
 	for _, ms := range out.Results {
 		if ms < 0 && session != 0 && e.monitor != nil && ctx.Err() == nil {
 			e.monitor.requestReview(r.Profile, session)

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"hvpn/internal/sitecheck"
 	"strings"
 )
 
@@ -114,7 +115,7 @@ func (a *archive) addProfile(p object, routes map[string]object) error {
 	out := object{"id": id, "syncOrigin": text(p, "id"), "type": "subscription", "name": text(p, "name"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect")}
 	var checks []object
 	for _, v := range list(p, "checks") {
-		checks = append(checks, object{"id": fresh("check"), "url": v})
+		checks = append(checks, exportCheck(v))
 	}
 	if len(checks) > 0 {
 		out["accessChecks"] = checks
@@ -389,7 +390,7 @@ func toArchive(raw []byte) ([]byte, error) {
 	if id := text(doc, "generalRoute"); id != "" || text(doc, "generalIcon") != "" || flag(doc, "generalAutoConnect") || len(list(doc, "generalChecks")) > 0 {
 		var checks []object
 		for _, v := range list(doc, "generalChecks") {
-			checks = append(checks, object{"id": fresh("check"), "url": v})
+			checks = append(checks, exportCheck(v))
 		}
 		general := object{"id": "general", "type": "direct", "name": "Общий", "icon": text(doc, "generalIcon"), "autoConnect": flag(doc, "generalAutoConnect"), "routing": object{}}
 		if len(checks) > 0 {
@@ -412,4 +413,16 @@ func toArchive(raw []byte) ([]byte, error) {
 		}
 	}
 	return json.Marshal(a)
+}
+func exportCheck(value any) object {
+	encoded, _ := value.(string)
+	s := sitecheck.Decode(encoded)
+	row := object{"id": fresh("check"), "url": s.URL}
+	if s.Service != "" {
+		row["service"] = s.Service
+	}
+	if s.Policy() != sitecheck.Required {
+		row["mode"] = s.Mode
+	}
+	return row
 }

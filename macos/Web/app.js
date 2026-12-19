@@ -246,6 +246,7 @@ function acceptEnvelope(envelope,replacePreferences=true,submittedId='') {
   }
   readiness=envelope.readiness||readiness;
   if(envelope.runtime){
+    if(envelope.runtime.serviceCatalog)serviceCatalog=envelope.runtime.serviceCatalog;
     runtime.clear();for(const [id,value] of Object.entries(envelope.runtime.profiles||{}))runtime.set(id,value);
     serverProbes.clear();for(const [key,value] of Object.entries(envelope.runtime.serverProbes||{}))serverProbes.set(key,value);
     accessResults.clear();for(const [key,value] of Object.entries(envelope.runtime.accessResults||{}))accessResults.set(key,value);
@@ -1635,28 +1636,148 @@ function accessResult(p,item) {
 }
 function accessFlag(result) {
   const status=result?.status||'unknown';
-  const labels={unknown:'Не проверено',checking:'Проверяем',available:'Доступен',error:'Недоступен',stale:'Проверка устарела'};
+  const labels={unknown:'Не проверено',checking:'Проверяем',available:'Доступен',partial:'Частично',error:'Недоступен',stale:'Проверка устарела'};
   return `<span class="access-state ${status}" role="status">${icon(status==='available'?'checkCircle':status==='checking'?'refresh':'info',status==='checking'?'spin':'')}${labels[status]}</span>`;
 }
-function accessTab(p) {
-  const checks=p.accessChecks||[],draft=accessDrafts.get(p.id)||{id:'',url:''};
-  const context=accessContext(p),results=checks.map(x=>accessResult(p,x));
-  const checking=results.some(x=>x?.status==='checking');
-  const available=results.filter(x=>x?.status==='available').length;
-  const summary=checking?'Проверяем':checks.length&&available===checks.length?'Все доступны':available?`${available} из ${checks.length} доступны`:results.some(x=>x?.status==='error')?'Есть недоступные сайты':results.some(x=>x?.status==='stale')?'Проверки устарели':'Не проверено';
-  return `<section class="panel access-panel"><div class="panel-head"><div><h2>Проверка доступа</h2><p>${p.type==='direct'?'Сайты для проверки через общий прямой маршрут.':`Сайты для проверки через профиль «${esc(p.name)}».`}</p></div><button class="button" data-action="check-access-all" data-profile="${esc(p.id)}"${!checks.length||!context||checking?' disabled':''}>${icon('activity',checking?'pulse':'')}${checking?'Проверяем…':'Проверить все'}</button></div><div class="access-note"><span class="chip" role="status">${summary}</span><p>${p.type==='subscription'?'Перед сменой сервера проверяем все сайты из списка через новый сервер. Если хотя бы один сайт не ответит, пробуем следующий сервер. ':''}Проверка идёт через профиль в обход правил маршрутизации. Результат актуален 60 секунд.</p>${!context?`<p>Для проверки подключи этот профиль и дождись статуса «${p.type==='openvpn'?'Маршрутизация готова':'Подключён'}».</p>`:''}</div>${checks.length?`<div class="access-table-wrap"><table class="access-table"><thead><tr><th scope="col">Сайт</th><th scope="col">Доступность</th><th scope="col">Действия</th></tr></thead><tbody>${checks.map(item=>{const result=accessResult(p,item);return `<tr><td><code>${esc(item.url)}</code></td><td>${accessFlag(result)}${result?.checkedAt?`<small class="muted">${timeLabel(result.checkedAt)}${result.httpStatus?` · HTTP ${result.httpStatus}`:''}</small>`:''}${result?.error?`<small class="runtime-error">${esc(result.error)}</small>`:''}</td><td><div class="actions"><button class="button small" id="access-check-${esc(item.id)}" data-action="check-access" data-profile="${esc(p.id)}" data-check="${esc(item.id)}" aria-label="Проверить доступ ${esc(item.url)}"${!context||result?.status==='checking'?' disabled':''}>${icon('activity')}Проверить</button><button class="icon-button" data-action="edit-access-site" data-profile="${esc(p.id)}" data-check="${esc(item.id)}" aria-label="Изменить сайт ${esc(item.url)}">${icon('edit')}</button><button class="icon-button" data-action="remove-access-site" data-profile="${esc(p.id)}" data-check="${esc(item.id)}" aria-label="Удалить сайт ${esc(item.url)}">${icon('trash')}</button></div></td></tr>`;}).join('')}</tbody></table></div>`:`<div class="access-empty">${icon('globe')}<div><strong>Добавь сайт для проверки</strong><p>Список отдельный для каждого профиля. Эти адреса не добавляются в правила маршрутизации.</p></div></div>`}<form class="access-add" id="access-form" data-profile="${esc(p.id)}"><label class="field"><span>${draft.id?'Изменить адрес сайта':'Адрес сайта'}</span><input class="input" id="access-url-${esc(p.id)}" data-access-url="${esc(p.id)}" type="url" name="url" value="${esc(draft.url)}" placeholder="https://example.com/" maxlength="2048" required autocomplete="off" aria-describedby="access-url-help"></label><div class="actions">${draft.id?`<button type="button" class="button ghost" data-action="cancel-access-edit" data-profile="${esc(p.id)}">Отмена</button>`:''}<button type="submit" class="button primary">${icon(draft.id?'check':'plus')}${draft.id?'Сохранить сайт':'Добавить сайт'}</button></div></form><div class="access-note"><small id="access-url-help">До 50 адресов HTTP/HTTPS. Без логина, пароля, параметров запроса и фрагмента. Список сохраняется автоматически. Через 60 секунд результат помечается как устаревший.</small><div class="form-error" id="access-error" role="alert"></div></div></section>`;
+const policyLabels={required:'Обязательный',preferred:'Желательный',diagnostic:'Диагностический'};
+let serviceCatalog=/* embedded service catalog */ null;
+let browserBusy='',catalogBusy=false,routePreview=null;
+const browserChecks=new Map();
+function serviceFor(item){return serviceCatalog?.services?.find(s=>s.id===item.service);}
+function checkDraft(p){return accessDrafts.get(p.id)||{id:'',url:'',mode:'required',service:''};}
+function routeLabel(p,step) {
+  if(step.Route==='block')return 'Заблокирован';
+  if(step.Route==='direct')return 'Напрямую';
+  if(step.Route==='ignore')return 'Напрямую · исключение';
+  return findProfile(step.Profile)?.name||'';
+}
+function eligibleDomains(p,results){
+  if(p.type==='direct'||p.type==='bypass')return [];
+  return [...new Set(results.flatMap(x=>x?.steps||[]).filter(x=>x.Route==='direct'&&
+    /^[a-z0-9.-]+\.[a-z]{2,}$/i.test(x.Host)&&!(p.routing.proxy||[]).includes('domain:'+x.Host)).map(x=>x.Host))];
+}
+async function addServiceRoutes(p) {
+  const preview=routePreview;
+  if(!preview||preview.id!==p.id||savingRouting||pendingSaves)return;
+  const hosts=eligibleDomains(p,p.accessChecks.map(item=>accessResult(p,item)));
+  if(preview.revision!==daemonRevision||preview.hosts.some(h=>!hosts.includes(h))) {
+    routePreview=null;render();return toast('Маршруты изменились. Проверь сайты ещё раз.',true);
+  }
+  if(window.hvpnHasDrafts())return toast('Сначала сохрани правки маршрутизации.',true);
+  const linked=p.routingProfileId&&findRouting(p.routingProfileId);
+  if(p.routingProfileId&&!linked)return toast('Набор правил недоступен.',true);
+  const draft=newRouteDraft(linked?linked.routing:p.routing);
+  draft.values.proxy+='\n'+preview.hosts.map(host=>'domain:'+host).join('\n');
+  const routing=collectRules(draft);
+  if(!routing)return;
+  savingRouting=true;
+  try{
+    const next=normalizeState(state);
+    if(linked){
+      const request=JSON.stringify({revision:routingCatalog.revision,profile:{id:linked.id,name:linked.name,routing}});
+      routingCatalog=JSON.parse(await routingStore.postMessage(request));
+      routingEdits.delete(linked.id);
+    }
+    for(const profile of next.profiles)if(profile.id===p.id||linked&&profile.routingProfileId===linked.id){
+      profile.routing=routing;
+      if(!linked)routeDrafts.delete(profile.id);
+    }
+    if(await persist(next)){
+      routePreview=null;
+      toast('Маршруты сохранены. Повторно проверяем доступ.');
+      await command('check-access-all',p.id);
+    }
+  }catch{toast('Не удалось применить правила. Проверь набор маршрутизации.',true);}
+  finally{savingRouting=false;render();}
+}
+async function browserDiagnostic(p,id){
+  if(browserBusy)return;
+  const key=probeKey(p.id,id);
+  browserBusy=key;browserChecks.delete(key);render();
+  try{
+    const {ticket}=await api('/api/hvpn/browser-diagnostic',{profileId:p.id,checkId:id});
+    browserChecks.set(key,await window.webkit.messageHandlers.hvpnBrowser.postMessage(ticket));
+  }catch(e){browserChecks.set(key,e.status?e.message:'Браузерная проверка недоступна.');}
+  finally{
+    try{await api('/api/hvpn/close-diagnostic',{profileId:p.id});}catch{}
+    browserBusy='';render();
+  }
+}
+async function refreshServiceCatalog(p){
+  if(catalogBusy)return;
+  catalogBusy=true;render();
+  try{
+    const data=await api('/api/hvpn/refresh-services',{profileId:p.id});
+    serviceCatalog=data.catalog;
+    toast('Каталог проверок актуален · версия '+serviceCatalog.revision);
+  }catch(e){toast(e.message,true);}
+  finally{catalogBusy=false;render();}
+}
+function accessTab(p){
+  const checks=p.accessChecks||[],draft=checkDraft(p),context=accessContext(p);
+  const results=checks.map(item=>accessResult(p,item)),hosts=eligibleDomains(p,results);
+  const preview=routePreview?.id===p.id?routePreview:null;
+  const selected=serviceFor(draft);
+  const choices=(serviceCatalog?.services||[]).map(s=>'<option value="'+esc(s.id)+'" '+(draft.service===s.id?'selected':'')+'>'+esc(s.name)+'</option>').join('');
+  const modes=Object.entries(policyLabels).map(([k,v])=>'<option value="'+k+'" '+((draft.mode||'required')===k?'selected':'')+'>'+v+'</option>').join('');
+  const rows=checks.map((item,i)=>{
+    const r=results[i],key=probeKey(p.id,item.id);
+    const service=serviceFor(item),target=service?.url||item.url;
+    const attrs=`data-profile="${esc(p.id)}" data-check="${esc(item.id)}"`;
+    const different=r?.steps?.some(s=>s.Route && (s.Route==='block'||s.Profile!==p.id));
+    const steps=(r?.steps||[]).map(s=>{
+      const path=routeLabel(p,s),mismatch=(path&&s.Profile!==p.id)||s.Route==='block';
+      return `<div class="service-step ${s.State}">
+        <span>${esc(s.Label)}</span><span>${esc(s.Host)}${path?`<small class="${mismatch?'check-warn':'muted'}">${esc(path)}</small>`:''}</span>
+        <span>${s.Status?'HTTP '+s.Status+' · ':''}${s.Host||s.MS?s.MS+' мс':''}${s.Note?`<small>${esc(s.Note)}</small>`:''}</span></div>`;
+    }).join('');
+    return `<article class="service-check">
+      <div class="service-head"><div class="service-name"><strong>${esc(service?.name||target)}</strong>
+         <small>${esc(policyLabels[item.mode||'required'])}${r?.checkedAt?' · '+timeLabel(r.checkedAt):''}</small></div>
+       ${accessFlag(r)}${different?'<small class="check-warn">Маршрут отличается</small>':''}
+       <div class="actions">
+         <button class="button small" ${attrs} data-action="check-access" ${!context||r?.status==='checking'?'disabled':''}>${icon('activity')}Проверить</button>
+         <button class="icon-button" ${attrs} data-action="edit-access-site" aria-label="Изменить проверку">${icon('edit')}</button>
+         <button class="icon-button" ${attrs} data-action="remove-access-site" aria-label="Удалить проверку">${icon('trash')}</button>
+       </div>
+      </div>
+      ${steps?`<details class="service-detail" id="health-${esc(item.id)}" ${different||['error','partial'].includes(r.status)?'open':''}><summary>Результаты и маршруты</summary>${steps}</details>`:r?.error?`<p class="runtime-error">${esc(r.error)}</p>`:''}
+      ${!['direct','bypass'].includes(p.type)&&target.startsWith('https://')?`<button class="text-link" data-action="browser-diagnostic" ${attrs} ${!context||browserBusy?'disabled':''}>${icon('globe')}${browserBusy===key?'Открываем в изолированном браузере…':'Проверить в браузере'}</button>` : ''}
+      ${browserChecks.has(key)?`<p class="form-note">${esc(browserChecks.get(key))}</p>`:''}
+    </article>`;
+  }).join('');
+  return `<section class="panel access-panel">
+    <div class="panel-head"><div><h2>Проверка доступа</h2><p>Запросы идут через «${esc(p.name)}». В результатах показаны маршруты для обычного трафика.</p></div>
+    ${checks.length?`<button class="button" data-action="check-access-all" data-profile="${esc(p.id)}" ${!context||results.some(x=>x?.status==='checking')?'disabled':''}>${icon('activity')}Проверить все</button>`:''}</div>
+    <form id="access-form" class="service-form" data-profile="${esc(p.id)}">
+      <label class="field"><span>Сервис</span><select data-service-choice="${esc(p.id)}"><option value="">Свой адрес</option>${choices}</select></label>
+      <label class="field"><span>При выборе сервера</span><select data-service-mode="${esc(p.id)}">${modes}</select></label>
+      ${!selected?`<input class="input" id="access-url-${esc(p.id)}" data-access-url="${esc(p.id)}" type="url" name="url" aria-label="Адрес сайта" value="${esc(draft.url)}" placeholder="https://example.org/" maxlength="2048" required autocomplete="off">`:''}
+      <div class="actions">${draft.id?`<button class="button ghost" data-action="cancel-access-edit" data-profile="${esc(p.id)}" type="button">Отмена</button>`:''}
+      <button class="button primary" type="submit">${icon(draft.id?'check':'plus')}${draft.id?'Сохранить':'Добавить'}</button></div>
+      <div class="form-error" id="access-error" role="alert"></div>
+    </form>
+    <p class="form-note">${p.type!=='subscription'?'В этом профиле проверки используются для диагностики.':draft.mode==='preferred'?'Предпочитаем серверы, где доступен этот сервис.':draft.mode==='diagnostic'?'Результат не влияет на выбор сервера.':'При подтверждённом сбое ищем подходящую замену.'} ${!context?'Для запуска подключи профиль.':''}</p>
+    ${rows}
+    ${hosts.length&&!preview?`<button class="button" data-action="preview-service-routes" data-profile="${esc(p.id)}">Добавить недостающие маршруты · ${hosts.length}</button>`:''}
+    ${preview?`<div class="service-preview"><strong>Направить через профиль</strong>
+      ${preview.hosts.map(h=>'<code>domain:'+esc(h)+'</code>').join('')}
+      <p class="form-note">${p.routingProfileId?'Изменится общий набор для профилей '+esc(linkedProfiles(p.routingProfileId).map(v=>v.name).join(', ')):'Правила будут добавлены только в этот профиль.'} Блокировки и исключения сохранятся.</p>
+      <div class="actions"><button class="button" data-action="cancel-service-routes">Отмена</button><button class="button primary" data-profile="${esc(p.id)}" data-action="apply-service-routes">Применить</button></div></div>`:''}
+    <div class="service-foot"><span>Каталог проверок · ${serviceCatalog?.revision||1}</span><button class="text-link" data-profile="${esc(p.id)}" data-action="refresh-services" ${catalogBusy?'disabled':''}>${icon('refresh')}${catalogBusy?'Обновляем…':'Обновить каталог'}</button></div>
+    </section>`;
 }
 async function saveAccessSite(form) {
   const p=findProfile(form.dataset.profile);if(!p)return;
-  const draft=accessDrafts.get(p.id)||{id:'',url:''},url=normalizeAccessUrl(String(new FormData(form).get('url')||''));
+  const draft=checkDraft(p),url=normalizeAccessUrl(serviceFor(draft)?.url||String(new FormData(form).get('url')||''));
   const error=message=>{document.getElementById('access-error').textContent=message;};
   if(!url)return error('Укажи корректный HTTP/HTTPS-адрес без логина, пароля, параметров запроса и фрагмента.');
   p.accessChecks||=[];
   if(p.accessChecks.some(x=>x.id!==draft.id&&x.url===url))return error('Этот сайт уже есть в списке.');
   if(!draft.id&&p.accessChecks.length>=50)return error('Можно добавить до 50 сайтов в профиль.');
-  const item={id:draft.id||createId('check'),url},index=p.accessChecks.findIndex(x=>x.id===item.id);
+  const item={id:draft.id||createId('check'),url,mode:draft.mode||'required',service:draft.service||''},index=p.accessChecks.findIndex(x=>x.id===item.id);
   if(index>=0)p.accessChecks[index]=item;else p.accessChecks.push(item);
-  accessResults.delete(probeKey(p.id,item.id));if(await persist()){accessDrafts.delete(p.id);render();toast('Сайт сохранён для проверки доступа.');}
+  browserChecks.delete(probeKey(p.id,item.id));accessResults.delete(probeKey(p.id,item.id));if(await persist()){accessDrafts.delete(p.id);render();toast('Сайт сохранён для проверки доступа.');}
 }
 // WebKit owns text, selection, clipboard, composition and undo. Only paint
 // visible lines beneath the transparent glyphs, even for a large paste.
@@ -2815,6 +2936,13 @@ document.addEventListener('click',async event=>{
   else if(action==='ping-server'&&serverContainer){const server=serverContainer.servers?.find(s=>s.id===button.dataset.server),key=server&&probeKey(p.id,server.id);if(server?.enabled&&!server.filtered&&!serverProbeState(serverSupport.get(key),serverProbes.get(key)).blocked)await command('ping-server',p.id,{serverId:server.id,...(button.dataset.scope==='archive'?{}:{configId:c.id})});}
   else if(action==='toggle-server'&&serverContainer){if(toggleServer(serverContainer,button.dataset.server)){persist();render();}}
   else if(action==='toggle-config'&&c){c.enabled=!c.enabled;persist();render();}
+  else if(action==='browser-diagnostic'&&p)await browserDiagnostic(p,button.dataset.check);
+  else if(action==='refresh-services'&&p)await refreshServiceCatalog(p);
+  else if(action==='preview-service-routes'&&p){
+    routePreview={id:p.id,revision:daemonRevision,hosts:eligibleDomains(p,p.accessChecks.map(item=>accessResult(p,item)))};render();
+  }
+  else if(action==='apply-service-routes'&&p)await addServiceRoutes(p);
+  else if(action==='cancel-service-routes'){routePreview=null;render();}
   else if(action==='check-access'&&p)await command('check-access',p.id,{checkId:button.dataset.check});
   else if(action==='check-access-all'&&p)await command('check-access-all',p.id);
   else if(action==='edit-access-site'&&p){const item=p.accessChecks.find(x=>x.id===button.dataset.check);if(item){accessDrafts.set(p.id,{...item});render();document.getElementById(`access-url-${p.id}`)?.focus();}}
@@ -2884,6 +3012,12 @@ document.addEventListener('input',event=>{
   if(input.closest('#geo-form'))geoFormDraft=Object.fromEntries(new FormData(input.closest('#geo-form')));
 });
 document.addEventListener('change',event=>{
+  const {serviceChoice,serviceMode}=event.target.dataset;
+  if(serviceChoice||serviceMode){
+    const id=serviceChoice||serviceMode;
+    accessDrafts.set(id,{...(accessDrafts.get(id)||{id:'',url:''}),...(serviceChoice?{service:event.target.value,url:''}:{mode:event.target.value})});
+    render();return;
+  }
   const input=event.target;
   if(input.id==='catalog-route'){
     catalogTarget={id:input.value,custom:false};

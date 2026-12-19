@@ -6,7 +6,7 @@ import java.time.format.DateTimeFormatter
 
 private val stamp=DateTimeFormatter.ofPattern("dd.MM HH:mm:ss")
 internal fun JSONObject.checkText():String {
-    val result=when(optString("Reason")) {
+    val result=optString("Note").ifBlank { when(optString("Reason")) {
         "timeout" -> "Время ожидания истекло"
         "network" -> "Нет ответа"
         "dns" -> "Ошибка DNS"
@@ -19,6 +19,7 @@ internal fun JSONObject.checkText():String {
         "cancelled" -> "Проверка отменена"
         "invalid" -> "Неверный адрес"
         else -> "HTTP ${optInt("Status")}"
+    }
     }
     return listOf(optString("Host"),result,optInt("Millis").ms()).filter { it.isNotEmpty() }.joinToString(" · ")
 }

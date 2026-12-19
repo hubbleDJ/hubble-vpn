@@ -4,11 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"hvpn/internal/sitecheck"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -23,8 +23,7 @@ func validChecks(sites []string) bool {
 		return false
 	}
 	for _, site := range sites {
-		u, err := url.Parse(site)
-		if err != nil || len(site) > 2048 || strings.ContainsAny(site, "?#\\ \r\n\t") || u.User != nil || u.Hostname() == "" || u.Scheme != "https" && u.Scheme != "http" {
+		if !sitecheck.Decode(site).Valid() {
 			return false
 		}
 	}
@@ -36,70 +35,61 @@ func client(d core.Dialer) *http.Client {
 }
 
 type siteCheck struct {
-	Host   string
-	Status int
-	Millis int64
-	Reason string
+	Host, Reason, State, Mode, Note string
+	Status                          int
+	Millis                          int64
+	Steps                           []sitecheck.Step `json:",omitempty"`
 }
 
+func specs(sites []string) []sitecheck.Spec {
+	values := make([]sitecheck.Spec, len(sites))
+	for i, u := range sites {
+		values[i] = sitecheck.Decode(u)
+	}
+	return values
+}
+func resultFor(r sitecheck.Report) siteCheck {
+	v := siteCheck{Status: r.Status, Millis: r.MS, Mode: r.Mode, State: r.State, Steps: r.Steps, Note: r.Summary()}
+	if len(r.Steps) > 0 {
+		v.Host = r.Steps[0].Host
+	}
+	if r.State == "" {
+		v.Reason = "timeout"
+	} else if r.Err != nil {
+		v.Reason = siteFailure(r.Err)
+	} else if r.Blocks() {
+		v.Reason = "http"
+	}
+	return v
+}
+func (v siteCheck) blocks() bool {
+	return v.Mode == sitecheck.Required && v.State == sitecheck.Failed
+}
 func checkSites(ctx context.Context, sites []string, d core.Dialer) []int64 {
 	ms, _ := inspectSites(ctx, sites, d)
 	return ms
 }
-
-// Keep paths, response bodies and raw transport errors out of the audit log.
 func inspectSites(ctx context.Context, sites []string, d core.Dialer) ([]int64, []siteCheck) {
+	return inspect(ctx, sites, d, sitecheck.Options{Full: true})
+}
+func inspect(ctx context.Context, sites []string, d core.Dialer, options sitecheck.Options) ([]int64, []siteCheck) {
+	reports := sitecheck.Run(ctx, specs(sites), d.DialContext, options)
 	result := make([]int64, len(sites))
 	details := make([]siteCheck, len(sites))
-	for i := range result {
-		result[i] = -1
-		details[i].Reason = "timeout"
+	for i, r := range reports {
+		details[i] = resultFor(r)
+		result[i] = r.MS
+		if details[i].blocks() {
+			result[i] = -1
+		}
 	}
-	h := client(d)
-	var wg sync.WaitGroup
-	width := min(4, len(sites))
-	for i := 0; i < width; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := i; j < len(sites) && ctx.Err() == nil; j += width {
-				req, err := http.NewRequestWithContext(ctx, http.MethodGet, sites[j], nil)
-				if err != nil {
-					details[j].Reason = "invalid"
-					continue
-				}
-				entry := &details[j]
-				entry.Host = req.URL.Hostname()
-				start := time.Now()
-				res, err := h.Do(req)
-				entry.Millis = time.Since(start).Milliseconds()
-				if err != nil {
-					entry.Reason = siteFailure(err)
-					continue
-				}
-				res.Body.Close()
-				entry.Status = res.StatusCode
-				entry.Reason = "http"
-				if res.StatusCode >= 200 && res.StatusCode < 500 {
-					result[j] = entry.Millis
-					entry.Reason = ""
-				}
-			}
-		}()
-	}
-	wg.Wait()
 	return result, details
 }
 func available(ctx context.Context, sites []string, d core.Dialer) bool {
-	for _, ms := range checkSites(ctx, sites, d) {
-		if ms < 0 {
-			return false
-		}
-	}
-	return ctx.Err() == nil
+	return sitecheck.Accepted(sitecheck.Run(ctx, specs(sites), d.DialContext, sitecheck.Options{Candidate: true})) && ctx.Err() == nil
 }
 func verifySites(sites []string) core.CandidateChecks {
-	return core.CandidateChecks{Verify: func(ctx context.Context, _ core.Node, d core.Dialer) bool { return available(ctx, sites, d) }}
+	return sitecheck.Checks(specs(sites), false, nil, nil)
 }
 func (e *engine) checks(id string) []string {
 	for _, p := range e.input.Profiles {
@@ -116,29 +106,26 @@ type rejectedNode struct {
 }
 
 func trackedChecks(sites []string, report func(rejectedNode)) core.CandidateChecks {
-	var failures sync.Map
-	return core.CandidateChecks{
-		Verify: func(ctx context.Context, node core.Node, d core.Dialer) bool {
-			_, checks := inspectSites(ctx, sites, d)
-			for _, entry := range checks {
-				if entry.Reason != "" {
-					failures.Store(node.ID, entry)
-					return false
-				}
-			}
-			return ctx.Err() == nil
-		},
-		Rejected: func(n core.Node, err error) {
-			f := rejectedNode{ID: n.ID, Reason: err.Error()}
-			if v, ok := failures.LoadAndDelete(n.ID); ok {
-				check := v.(siteCheck)
-				f.Site = &check
-			}
-			report(f)
-		},
-	}
+	return candidateChecks(sites, true, report)
 }
-
+func candidateChecks(sites []string, full bool, report func(rejectedNode)) core.CandidateChecks {
+	var failures sync.Map
+	return sitecheck.Checks(specs(sites), full, func(node core.Node, results []sitecheck.Report) {
+		for _, r := range results {
+			if r.Blocks() {
+				failures.Store(node.ID, resultFor(r))
+				break
+			}
+		}
+	}, func(n core.Node, err error) {
+		f := rejectedNode{ID: n.ID, Reason: err.Error()}
+		if v, ok := failures.LoadAndDelete(n.ID); ok {
+			check := v.(siteCheck)
+			f.Site = &check
+		}
+		report(f)
+	})
+}
 func (e *engine) selectProfile(ctx context.Context, id string, reconnect bool, saved string, out *response) error {
 	opts := core.Selection{Reconnect: reconnect}
 	for _, p := range e.config.Profiles {
@@ -149,7 +136,7 @@ func (e *engine) selectProfile(ctx context.Context, id string, reconnect bool, s
 		if n.home == nil && n.vpn == nil {
 			opts.FirstReady = true
 			opts.Progress = e.progress
-			opts.Candidates = trackedChecks(e.checks(id), func(f rejectedNode) {
+			opts.Candidates = candidateChecks(e.checks(id), false, func(f rejectedNode) {
 				out.RejectedProfile = id
 				if len(out.Rejected) < 100 {
 					out.Rejected = append(out.Rejected, f)
@@ -164,10 +151,14 @@ func (e *engine) selectProfile(ctx context.Context, id string, reconnect bool, s
 }
 
 func measure(ctx context.Context, d *driver, dial core.Dialer, sites []string) (time.Duration, error) {
+	for len(sites) > 0 && sitecheck.Decode(sites[0]).Policy() != sitecheck.Required {
+		sites = sites[1:]
+	}
 	if len(sites) == 0 {
 		return d.verify(ctx, dial)
 	}
-	ms := checkSites(ctx, sites[:1], dial)[0]
+	msList, _ := inspect(ctx, sites[:1], dial, sitecheck.Options{})
+	ms := msList[0]
 	if ms < 0 {
 		return 0, core.ErrAccess
 	}
@@ -175,6 +166,8 @@ func measure(ctx context.Context, d *driver, dial core.Dialer, sites []string) (
 }
 
 type sample struct {
+	sites    []siteCheck
+	sitesAt  time.Time
 	session  uint64
 	latency  time.Duration
 	exit     string
@@ -308,6 +301,10 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 				now, _ := c.Status(p.ID)
 				if err != nil && now.State == core.Failed && now.LastError != core.ErrAuth.Error() {
 					backoff()
+					if errors.Is(err, core.ErrAccess) {
+						retryAt = time.Now().Add(2 * time.Minute)
+						m.setRetry(p.ID, retryAt)
+					}
 				} else {
 					retryAt, retryDelay = time.Time{}, 0
 				}
@@ -326,6 +323,9 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 			v = sample{session: st.SessionID}
 			nextIP = time.Time{}
 			nextProbe = st.ConnectedAt.Add(time.Duration(cfg.PingIntervalSeconds) * time.Second)
+			if len(sites) > 0 && retryable {
+				nextProbe = st.ConnectedAt.Add(2 * time.Second)
+			}
 			if retryable && st.FirstReady && time.Now().Before(nextProbe) && st.Measured && len(p.Nodes) > 1 && time.Since(st.ConnectedAt) < 10*time.Second {
 				sweep, end := context.WithTimeout(ctx, 45*time.Second)
 				changed := m.reviewWithChecks(sweep, c, p, st, cfg, sites, st.Latency, false, true, nil)
@@ -362,6 +362,7 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 			nextProbe = time.Now().Add(time.Duration(cfg.PingIntervalSeconds) * time.Second)
 		}
 		if retryable && !time.Now().Before(nextProbe) {
+			var failedSites []sitecheck.Spec
 			check, stop := context.WithTimeout(ctx, 10*time.Second)
 			ms, err := d.verify(check, dial)
 			event := observation{Profile: p.ID, Node: st.NodeID, Millis: ms.Milliseconds()}
@@ -369,16 +370,36 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 				event.Millis = -1
 				event.Reason = err.Error()
 			} else {
-				_, details := inspectSites(check, sites, dial)
-				for _, site := range details {
-					if site.Reason != "" {
+				stop()
+				detailCtx, finish := context.WithTimeout(ctx, 25*time.Second)
+				_, details := inspect(detailCtx, sites, dial, sitecheck.Options{Full: true, Route: sitecheck.Routes(c, p.ID)})
+				if detailCtx.Err() == nil {
+					v.sites, v.sitesAt = details, time.Now()
+					m.mu.Lock()
+					m.samples[p.ID] = v
+					m.mu.Unlock()
+					count, score := 0, 0
+					for _, detail := range details {
+						if detail.Mode == sitecheck.Preferred {
+							count++
+							if detail.State == sitecheck.Pass {
+								score++
+							}
+						}
+					}
+					c.ObservePreference(p.ID, st.SessionID, score, count)
+				}
+				// An incomplete batch is not proof of transport loss.
+				finish()
+				for i, site := range details {
+					if site.blocks() {
+						failedSites = append(failedSites, sitecheck.Decode(sites[i]))
 						event.Site = &site
 						event.Reason = core.ErrAccess.Error()
-						break
 					}
 				}
 			}
-			ok := event.Reason == "" && check.Err() == nil
+			ok := event.Reason == "" && err == nil
 			if !ok && event.Reason == "" {
 				event.Reason = context.DeadlineExceeded.Error()
 			}
@@ -388,6 +409,28 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 			stop()
 			if ctx.Err() != nil {
 				return
+			}
+			if event.Site != nil && err == nil {
+				confirmed, problem := sitecheck.Recover(ctx, c, st, failedSites, m.candidates(p.ID, sites), 5*time.Second)
+				if len(confirmed) > 0 && len(v.sites) == len(sites) {
+					refreshed := append([]siteCheck(nil), v.sites...)
+					for i, old := range sites {
+						for j, check := range failedSites {
+							if old == check.Encode() && confirmed[j].State != "" {
+								refreshed[i] = resultFor(confirmed[j])
+							}
+						}
+					}
+					v.sites = refreshed
+					m.mu.Lock()
+					m.samples[p.ID] = v
+					m.mu.Unlock()
+				}
+				if problem != nil && !sitecheck.Accepted(confirmed) && ctx.Err() == nil {
+					m.record(observation{Profile: p.ID, Node: st.NodeID, Reason: "service_unavailable", Millis: -1})
+				}
+				nextProbe = time.Now().Add(time.Duration(cfg.PingIntervalSeconds) * time.Second)
+				continue
 			}
 			if ok {
 				v.latency = ms

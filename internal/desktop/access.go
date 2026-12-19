@@ -5,21 +5,21 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"hvpn/internal/sitecheck"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"sync"
 	"syscall"
-	"time"
 
 	"hvpn/core"
 )
 
-type accessSite = struct{ ID, URL string }
+type accessSite = sitecheck.Spec
 
 type siteResult struct {
 	site   accessSite
+	report sitecheck.Report
 	ms, at int64
 	ok     bool
 	reason string
@@ -61,7 +61,7 @@ func siteFailure(err error) string {
 func siteErrors(results []siteResult) []string {
 	var failures []string
 	for _, r := range results {
-		if r.ok || r.reason == "" {
+		if !r.report.Blocks() || r.reason == "" {
 			continue
 		}
 		host := "Сайт"
@@ -75,47 +75,30 @@ func siteErrors(results []siteResult) []string {
 
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 
-// The only dialer belongs to the session under test. In particular, neither
-// the system proxy nor a redirect can send a check through another route.
-func probeSite(ctx context.Context, site accessSite, dial dialFunc) siteResult {
-	out := siteResult{site: site, at: milliseconds()}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, site.URL, nil)
-	if err != nil {
-		out.reason = "Некорректный адрес"
-		return out
-	}
-	transport := &http.Transport{DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 65536, DialContext: dial}
-	client := http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	start := time.Now()
-	res, err := client.Do(req)
-	out.ms = time.Since(start).Milliseconds()
-	out.ok = err == nil && res.StatusCode >= 200 && res.StatusCode < 500
-	if err != nil {
-		out.reason = siteFailure(err)
+func sampleFor(site accessSite, report sitecheck.Report, at int64) siteResult {
+	out := siteResult{site: site, ms: report.MS, at: at, ok: report.State == sitecheck.Pass, report: report}
+	if report.Err != nil {
+		out.reason = siteFailure(report.Err)
 	} else if !out.ok {
-		out.reason = fmt.Sprintf("HTTP %d", res.StatusCode)
-	}
-	if res != nil {
-		res.Body.Close()
+		out.reason = report.Summary()
+		if report.Status >= 400 && report.State == sitecheck.Failed {
+			out.reason = fmt.Sprintf("HTTP %d", report.Status)
+		}
 	}
 	return out
 }
-
-func probeSites(ctx context.Context, sites []accessSite, dial dialFunc) []siteResult {
-	results := make([]siteResult, len(sites))
-	var wg sync.WaitGroup
-	workers := min(4, len(sites))
-	for worker := 0; worker < workers; worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := worker; i < len(sites) && ctx.Err() == nil; i += workers {
-				results[i] = probeSite(ctx, sites[i], dial)
-			}
-		}()
+func samplesFor(sites []accessSite, reports []sitecheck.Report, at int64) []siteResult {
+	var out []siteResult
+	for i, v := range reports {
+		if v.State != "" && v.State != sitecheck.Skipped {
+			out = append(out, sampleFor(sites[i], v, at))
+		}
 	}
-	wg.Wait()
-	return results
+	return out
+}
+func probeSite(ctx context.Context, site accessSite, dial dialFunc) siteResult {
+	at := milliseconds()
+	return sampleFor(site, sitecheck.Probe(ctx, site, sitecheck.Dial(dial), sitecheck.Options{Full: true}), at)
 }
 
 // One report per attempt. Only the committed node may update the live table.
@@ -131,31 +114,19 @@ type rejection struct {
 	err  error
 }
 
-func (r *accessReview) checks(p profile) core.CandidateChecks {
+func (r *accessReview) checks(p profile) core.CandidateChecks { return r.evaluate(p, true) }
+func (r *accessReview) evaluate(p profile, full bool) core.CandidateChecks {
 	if p.Type != "subscription" {
 		return core.CandidateChecks{}
 	}
 	r.results = make(map[string][]siteResult)
-	return core.CandidateChecks{
-		Verify: func(ctx context.Context, node core.Node, d core.Dialer) bool {
-			results := probeSites(ctx, p.AccessChecks, d.DialContext)
-			if ctx.Err() == context.Canceled {
-				return false
-			}
-			r.mu.Lock()
-			r.results[node.ID] = results
-			r.mu.Unlock()
-			for _, sample := range results {
-				if !sample.ok {
-					return false
-				}
-			}
-			return ctx.Err() == nil
-		},
-		Rejected: func(node core.Node, err error) {
-			r.rejected = append(r.rejected, rejection{node, err})
-		},
-	}
+	at := milliseconds()
+	return sitecheck.Checks(p.AccessChecks, full, func(n core.Node, list []sitecheck.Report) {
+		samples := samplesFor(p.AccessChecks, list, at)
+		r.mu.Lock()
+		r.results[n.ID] = samples
+		r.mu.Unlock()
+	}, func(n core.Node, err error) { r.rejected = append(r.rejected, rejection{n, err}) })
 }
 
 // Called with b.mu held. Ignore removed and edited URLs, and slower batches
@@ -179,10 +150,18 @@ func (b *board) publishAccess(id string, results []siteResult) {
 			}
 			now := milliseconds()
 			v := object{"status": "error", "url": site.URL, "startedAt": r.at, "checkedAt": now, "validUntil": now + 60000}
-			if r.ok {
+			v["httpStatus"], v["steps"], v["mode"], v["service"] = r.report.Status, r.report.Steps, site.Mode, site.Service
+			v["blocking"] = r.report.Blocks()
+			if r.report.State == sitecheck.Partial {
+				v["status"] = "partial"
+				v["error"] = r.reason
+			} else if r.ok {
 				v["status"], v["latency"] = "available", r.ms
 			} else {
 				v["error"] = r.reason
+			}
+			if len(r.report.Steps) > 1 {
+				v["full"] = true
 			}
 			b.access[key] = v
 			break
@@ -200,28 +179,41 @@ func (b *board) activeSites(ctx context.Context, k *core.Core, p profile, st cor
 	var todo []accessSite
 	for _, site := range p.AccessChecks {
 		v := b.access[p.ID+":"+site.ID]
-		if !fresh(v) || v["url"] != site.URL {
+		if !fresh(v) || v["url"] != site.URL || v["mode"] != site.Mode || v["service"] != site.Service || site.Service != "" && v["full"] != true {
 			todo = append(todo, site)
 		}
 	}
 	b.mu.Unlock()
-	results := probeSites(ctx, todo, func(ctx context.Context, network, address string) (net.Conn, error) {
-		return k.DialProfile(ctx, p.ID, st.SessionID, network, address)
-	})
+	at := milliseconds()
+	results := samplesFor(todo, sitecheck.Run(ctx, todo, sitecheck.Pinned(k, p.ID, st.SessionID), sitecheck.Options{Full: true, Route: sitecheck.Routes(k, p.ID)}), at)
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if live, now := b.status(p.ID); ctx.Err() == nil && live == k && now.SessionID == st.SessionID {
 		b.publishAccess(p.ID, results)
 		b.recordActiveFailure(p, st, results)
+		count, score := 0, 0
+		for _, s := range p.AccessChecks {
+			v := b.access[p.ID+":"+s.ID]
+			if s.Mode == sitecheck.Preferred && fresh(v) && v["url"] == s.URL {
+				count++
+				if v["status"] == "available" {
+					score++
+				}
+			}
+		}
+		if count == sitecheck.PreferredCount(p.AccessChecks) {
+			k.ObservePreference(p.ID, st.SessionID, score, count)
+		}
 	}
 }
 
-func (b *board) failedSite(p profile) bool {
+func (b *board) failedSites(p profile) []accessSite {
+	var failed []accessSite
 	for _, site := range p.AccessChecks {
 		v := b.access[p.ID+":"+site.ID]
-		if fresh(v) && v["url"] == site.URL && v["status"] == "error" {
-			return true
+		if fresh(v) && v["url"] == site.URL && v["mode"] == site.Mode && v["service"] == site.Service && v["status"] == "error" && site.Policy() == sitecheck.Required {
+			failed = append(failed, site)
 		}
 	}
-	return false
+	return failed
 }

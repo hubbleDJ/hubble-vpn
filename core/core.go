@@ -307,6 +307,12 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 		return context.Canceled
 	}
 	p.pending = nil
+	// A healthy latency upgrade should not lose already working preferred
+	// services. Recovery and explicit user reconnects must remain possible.
+	if err == nil && e != nil && session != 0 && !a.fast && p.active != nil &&
+		p.active.preferredTotal == e.preferredTotal && p.active.preference > e.preference {
+		err = ErrAccess
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	} else if err == nil {
@@ -347,6 +353,15 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 		return release(old)
 	}
 	return nil
+}
+
+// ObservePreference refreshes the baseline only for the measured live session.
+func (c *Core) ObservePreference(id string, session uint64, score, total int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p := c.profiles[id]; p != nil && p.active != nil && p.active.id == session && score >= 0 && score <= total {
+		p.active.preference, p.active.preferredTotal = score, total
+	}
 }
 
 func (c *Core) watch(p *profile, e *egress) {

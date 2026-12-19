@@ -398,7 +398,7 @@ td small,.server-probe-detail,.server-support-note,.archive-source,.history-deta
 .history-server span { display:block; color:var(--secondary); margin-top:.28rem }
 .history-footer { font-size:var(--small); color:var(--secondary) }
 .history-server { min-width:8rem }
-.access-state { min-width:8.3rem }
+.access-state { min-width:7rem; display:inline-flex; align-items:center; gap:.4rem }
 .access-add { align-items:end }
 .access-add .button { margin-bottom:.1rem }
 .access-empty { display:flex; align-items:center; gap:1rem }
@@ -1157,3 +1157,20 @@ dialog[open]:has(.local-source) { display:flex; flex-direction:column; overflow:
 .feed-empty { max-width:440px; margin:9vh auto; text-align:center }
 .feed-empty p { margin:12px 0 22px }
 @media(max-height:570px) { .sidebar-toggle { position:static; order:2 } }
+
+.service-head,.service-foot,.service-form { display:flex; align-items:center; gap:.75rem; flex-wrap:wrap }
+.service-form { align-items:end; margin-top:1.25rem }
+.service-form .field { flex:1 1 10rem; min-width:0; margin-top:0!important }
+.service-form .input { flex:2 1 14rem; width:auto; min-width:0 }
+.service-form select { width:100%; font:inherit; color:inherit; padding:.5rem; border:1px solid var(--line); border-radius:var(--round); background:var(--tint-hover); cursor:pointer; appearance:auto }
+.service-form .form-error { flex-basis:100% }
+.service-check,.service-foot,.service-preview { padding:1rem 0; margin-top:.85rem; border-top:1px solid var(--line) }
+.service-name { flex:1 1 10rem; overflow-wrap:anywhere }
+.service-name small,.service-step small,.service-preview code { display:block; margin-top:.3rem }
+.service-foot { justify-content:space-between; color:var(--secondary); font-size:var(--label) }
+.service-detail,.service-check>.text-link,.service-preview .actions { margin-top:.75rem }
+.service-detail summary { cursor:pointer; color:var(--accent) }
+.service-step { display:grid; grid-template-columns:1fr 1.6fr 1.3fr; gap:.75rem; padding:.65rem 0; font-size:var(--label); overflow-wrap:anywhere; border-bottom:1px solid var(--line) }
+.service-step>span:last-child { text-align:right }
+.access-state.partial,.check-warn,.service-step.partial>span:first-child { color:var(--warn) }
+.service-step.failed>span:first-child { color:var(--error) }

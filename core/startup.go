@@ -142,9 +142,11 @@ func (c *selectionPlan) firstReady(parent context.Context, p *profile, a *attemp
 	last := ErrNoServers
 	denied := false
 	var winner *egress
+	var grace <-chan time.Time
+	bestScore := -1
 	var headStart <-chan time.Time
 	for {
-		for active < width && ctx.Err() == nil && headStart == nil {
+		for active < width && winner == nil && ctx.Err() == nil && headStart == nil {
 			var n Node
 			overdue := archiveDelay == nil
 			switch {
@@ -183,6 +185,10 @@ func (c *selectionPlan) firstReady(parent context.Context, p *profile, a *attemp
 		}
 		var r result
 		select {
+		case <-grace:
+			grace = nil
+			cancel()
+			continue
 		case <-reopen:
 			reopen = nil
 			continue
@@ -217,8 +223,20 @@ func (c *selectionPlan) firstReady(parent context.Context, p *profile, a *attemp
 				_ = r.e.close()
 				r.err = ErrLost
 			default:
-				winner = r.e
-				cancel()
+				score := r.e.preference
+				if winner == nil || score > bestScore {
+					if winner != nil {
+						_ = winner.close()
+					}
+					winner, bestScore = r.e, score
+				} else {
+					_ = r.e.close()
+				}
+				if score >= a.checks.MaxPreference {
+					cancel()
+				} else if grace == nil {
+					grace = time.After(500 * time.Millisecond)
+				}
 				continue
 			}
 		}

@@ -63,8 +63,10 @@ data class Snapshot(val profiles: List<Profile> = emptyList(), val sets: List<Ru
 enum class Command { ROUTING, CONNECT, DISCONNECT, RECONNECT, PING, REFRESH, CHECK }
 data class Request(val command: Command, val profile: String? = null, val source: Int? = null,
                    val server: Int? = null, val host: String? = null)
-data class Reply(val state: Snapshot, val result: String? = null, val error: String? = null)
+data class Reply(val state: Snapshot, val result: String? = null, val error: String? = null,
+                 val reports:List<org.json.JSONObject> = emptyList())
 interface Client {
+    suspend fun services(op:String,profile:String="",index:Int?=null):org.json.JSONObject? = null
     val demo: Boolean
     val selectionProgress:kotlinx.coroutines.flow.StateFlow<String>? get()=null
     val snapshots:kotlinx.coroutines.flow.StateFlow<Snapshot>? get()=null

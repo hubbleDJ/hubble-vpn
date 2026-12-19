@@ -47,6 +47,7 @@ android {
 }
 
 dependencies {
+    liveImplementation 'androidx.webkit:webkit:1.14.0'
     liveImplementation 'com.journeyapps:zxing-android-embedded:4.3.0'
     liveImplementation 'com.google.zxing:core:3.5.3'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
@@ -76,8 +77,8 @@ def buildCore = tasks.register('buildHvpnCore', Exec) {
     def outFile = nativeOutput.get().file('arm64-v8a/libhvpn.so').asFile
     inputs.files(fileTree(rootProject.file('engine')) { include '*.go','go.mod','go.sum' })
     inputs.files(fileTree(rootProject.file('..')) {
-        include 'core/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go',
-                'catalog/*.go','go.mod','go.sum'
+        include 'core/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
+                'catalog/*.go','release/channel.go','release/channel.properties','go.mod','go.sum'
     })
     outputs.file(outFile)
     environment 'CGO_ENABLED', '0'

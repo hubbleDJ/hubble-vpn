@@ -190,7 +190,7 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 	var review accessReview
 	var push openvpn.Push
 	revision := b.pub.Revision
-	s := b.a.handle(request{restore: d.restore || p.Type == "openvpn", verify: review.checks(p),
+	s := b.a.handle(request{restore: d.restore || p.Type == "openvpn", verify: review.evaluate(p, false),
 		push: &push, background: background, Version: apiVersion, Action: action, Profile: id, Login: d.Username, Pass: d.Secret, finished: finish})
 	if s.Notice != "" {
 		if action == "tun-on" {
@@ -218,6 +218,9 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 		if err != nil && !errors.Is(err, core.ErrCleanup) {
 			if ctx.Err() == nil {
 				b.scheduleRetry(p, 30*time.Second)
+				if errors.Is(err, core.ErrAccess) {
+					b.retry[p.ID] = time.Now().Add(2 * time.Minute)
+				}
 			}
 			if msg := uplinkMessage(err); msg != "" {
 				return nil, msg

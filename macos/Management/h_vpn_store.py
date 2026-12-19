@@ -359,7 +359,15 @@ def validate_state(raw):
             if cid in seen_checks or url in seen_urls:
                 raise HvpnError('Проверки доступа не должны повторяться')
             seen_checks.add(cid); seen_urls.add(url)
-            profile['accessChecks'].append({'id': cid, 'url': url})
+            item = {'id': cid, 'url': url}
+            mode, service = c.get('mode', 'required'), c.get('service', '')
+            if mode not in ('required', 'preferred', 'diagnostic') or not isinstance(service, str) or (service and not re.fullmatch('[a-z][a-z0-9-]{0,31}', service)):
+                raise HvpnError('Некорректные параметры проверки')
+            if mode != 'required':
+                item['mode'] = mode
+            if service:
+                item['service'] = service
+            profile['accessChecks'].append(item)
         result['profiles'].append(profile)
     if not result['profiles'] or result['profiles'][-1]['id'] != 'general':
         raise HvpnError('«Общий» должен быть последним профилем')

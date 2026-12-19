@@ -179,7 +179,10 @@ export function normalizeAccessChecks(value) {
     if (!url || usedIds.has(id) || usedUrls.has(url)) continue;
     usedIds.add(id);
     usedUrls.add(url);
-    checks.push({ id, url });
+    const item = { id, url };
+    if (['preferred','diagnostic'].includes(candidate.mode)) item.mode=candidate.mode;
+    if (typeof candidate.service==='string' && /^[a-z][a-z0-9-]{0,31}$/.test(candidate.service)) item.service=candidate.service;
+    checks.push(item);
   }
   return checks;
 }

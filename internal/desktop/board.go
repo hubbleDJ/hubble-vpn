@@ -18,6 +18,7 @@ import (
 
 	"hvpn/catalog"
 	"hvpn/core"
+	"hvpn/internal/sitecheck"
 )
 
 type object = map[string]any
@@ -80,6 +81,7 @@ type commandData struct {
 	Action, ProfileID, ConfigID, ServerID, CheckID, Username, Secret, Host string
 }
 type board struct {
+	browser                 sitecheck.Browser
 	exits                   map[string]*exitStats
 	mu                      sync.Mutex
 	a                       *controller
@@ -110,6 +112,7 @@ func newBoard(ctx context.Context, a *controller, home, program string) *board {
 	}
 	a.board = b
 	a.source = func() (*catalog.Catalog, error) { return catalog.Import(b.dir) }
+	sitecheck.Load(b.dir)
 	b.log.load(b.dir)
 	return b
 }
@@ -177,7 +180,7 @@ func (b *board) publish(pub publication) {
 		id, cid, _ := strings.Cut(key, ":")
 		valid := false
 		for _, check := range pub.prefs.profile(id).AccessChecks {
-			if check.ID == cid && v["url"] == check.URL {
+			if check.ID == cid && v["url"] == check.URL && v["mode"] == check.Mode && v["service"] == check.Service {
 				valid = true
 			}
 		}
@@ -241,6 +244,38 @@ func (b *board) handle(r request) snapshot {
 		return failure("Служба запущена. Дождись обновления страницы.")
 	}
 	switch op {
+	case "service-catalog":
+		return panelReply(200, object{"catalog": sitecheck.Current()})
+	case "refresh-services":
+		k, _ := b.status(d.ProfileID)
+		if k == nil || !b.a.service {
+			return failure("Сначала запусти маршрутизацию.")
+		}
+		b.mu.Unlock()
+		err := sitecheck.Update(b.ctx, b.dir, k.DialContext)
+		b.mu.Lock()
+		if err != nil {
+			return failure("Не удалось обновить каталог. Сохранена проверенная версия.")
+		}
+		return panelReply(200, object{"catalog": sitecheck.Current()})
+	case "close-diagnostic":
+		b.browser.Close()
+		return panelReply(200, object{"ok": true})
+	case "browser-diagnostic":
+		k, st := b.status(d.ProfileID)
+		if k == nil || !b.a.service || !b.wanted[d.ProfileID] {
+			return failure("Сначала подключи VPN-профиль.")
+		}
+		for _, s := range b.pub.prefs.profile(d.ProfileID).AccessChecks {
+			if s.ID == d.CheckID {
+				ticket, err := b.browser.Start(b.ctx, k, st, s)
+				if err != nil {
+					return failure("Нужен подключённый профиль и публичный HTTPS-адрес без порта.")
+				}
+				return panelReply(200, object{"ticket": ticket})
+			}
+		}
+		return failure("Список проверок изменился.")
 	case "history":
 		return b.log.page(u.Query())
 	case "reload-catalog":
@@ -457,7 +492,7 @@ func (b *board) envelope(op object, includeState bool) snapshot {
 		geo["activeVersion"] = geo["version"]
 	}
 	runtime := object{"profiles": profiles, "ipMode": ip, "geodata": geo, "enforcementActive": active,
-		"serverProbes": expiring(b.probes), "accessResults": expiring(b.access)}
+		"serverProbes": expiring(b.probes), "accessResults": expiring(b.access), "serviceCatalog": sitecheck.Current()}
 	var state json.RawMessage
 	if includeState {
 		state = b.pub.State

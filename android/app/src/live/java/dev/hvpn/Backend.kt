@@ -641,6 +641,16 @@ class Backend(private val app: Application) : Client {
         installGeo(engine())
         Reply(state,result="Базы GeoIP и GeoSite обновлены.")
     }
+    override suspend fun services(op:String,profile:String,index:Int?):JSONObject? {
+        require(op in setOf("services","refresh-services","browser-diagnostic","close-diagnostic"))
+        var response:JSONObject?=null
+        operation {
+            val worker=if(op=="close-diagnostic") process ?: return@operation Reply(state) else engine()
+            response=worker.call(op,JSONObject().put("profile",profile).put("index",index)).also {it.checkError()}
+            Reply(state)
+        }
+        return response
+    }
     override suspend fun access(profile:String,index:Int?)=operation {
         val p=state.profiles.firstOrNull { it.id==profile && it.connected } ?: throw Problem("Сначала подключи профиль.")
         if(index!=null && index !in p.checks.indices) throw Problem("Список сайтов изменился.")
@@ -651,7 +661,7 @@ class Backend(private val app: Application) : Client {
                 "Проверка доступа №${(index?:i)+1}",site.checkText(),site.optString("Reason").isNotEmpty(),measurement=true)
         }
         state=state.copy(events=(checks+state.events).boundedHistory())
-        Reply(state,result=checks.joinToString("\n") {it.message})
+        Reply(state,result=checks.joinToString("\n") {it.message},reports=response.list("Sites"))
     }
     internal fun engineStopped(worker:Engine) {
         scope.launch { operation { if(process===worker)shutdown();Reply(state) } }

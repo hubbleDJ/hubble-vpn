@@ -173,6 +173,9 @@ func (c *selectionPlan) open(ctx context.Context, p *profile, a *attempt, choice
 		default:
 			e := newEgress(a.id, *choice, s, s)
 			e.done = done
+			if a.checks.Preference != nil {
+				e.preference, e.preferredTotal = a.checks.Preference(node), a.checks.MaxPreference
+			}
 			return e, nil
 		}
 	}
@@ -216,6 +219,41 @@ func (c *selectionPlan) openBatch(ctx context.Context, p *profile, a *attempt, b
 			defer close(ready[i])
 			results[i].egress, results[i].err = c.open(ctx, p, a, &batch[i], limit)
 		}()
+	}
+	if a.checks.Preference != nil {
+		// Optional services break ties within this bounded group. Keep the
+		// original rank for equal scores, and close every unselected session.
+		best, score := -1, -1
+		for i := range batch {
+			<-ready[i]
+			e := results[i].egress
+			if e == nil {
+				continue
+			}
+			select {
+			case <-e.done:
+				_ = e.close()
+				results[i] = openResult{err: ErrOpen}
+				continue
+			default:
+			}
+			value := e.preference
+			if value > score {
+				score, best = value, i
+			}
+			if score >= a.checks.MaxPreference {
+				cancel()
+			}
+		}
+		if best >= 0 {
+			for i, r := range results {
+				if i != best && r.egress != nil {
+					_ = r.egress.close()
+				}
+			}
+			return []openResult{results[best]}
+		}
+		return results
 	}
 	keep := len(batch)
 	for i := range batch {

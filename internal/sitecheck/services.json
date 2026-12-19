@@ -1,0 +1,87 @@
+{
+  "revision": 1,
+  "services": [
+    {
+      "id": "instagram",
+      "name": "Instagram",
+      "url": "https://www.instagram.com/",
+      "domains": [
+        "instagram.com",
+        "cdninstagram.com",
+        "fbcdn.net"
+      ],
+      "api": "https://www.instagram.com/api/v1/web/data/shared_data/",
+      "image": true
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "url": "https://www.youtube.com/",
+      "domains": [
+        "youtube.com",
+        "ytimg.com",
+        "googlevideo.com",
+        "ggpht.com",
+        "youtubei.googleapis.com"
+      ],
+      "image": true,
+      "video": "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+    },
+    {
+      "id": "telegram",
+      "name": "Telegram Web",
+      "url": "https://web.telegram.org/k/",
+      "domains": [
+        "telegram.org",
+        "t.me"
+      ]
+    },
+    {
+      "id": "chatgpt",
+      "name": "ChatGPT",
+      "url": "https://chatgpt.com/",
+      "domains": [
+        "chatgpt.com",
+        "oaistatic.com",
+        "openai.com",
+        "oaiusercontent.com"
+      ],
+      "api": "https://chatgpt.com/api/auth/session"
+    },
+    {
+      "id": "claude",
+      "name": "Claude",
+      "url": "https://claude.ai/",
+      "domains": [
+        "claude.ai",
+        "anthropic.com",
+        "claudeusercontent.com"
+      ]
+    },
+    {
+      "id": "netflix",
+      "name": "Netflix",
+      "url": "https://www.netflix.com/",
+      "domains": [
+        "netflix.com",
+        "nflxext.com",
+        "nflximg.net",
+        "nflxvideo.net",
+        "nflxso.net"
+      ],
+      "image": true
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "url": "https://discord.com/app",
+      "domains": [
+        "discord.com",
+        "discordapp.com",
+        "discordapp.net",
+        "discord.gg"
+      ],
+      "api": "https://discord.com/api/v10/gateway"
+    }
+  ]
+}

@@ -129,36 +129,6 @@ import androidx.compose.ui.window.SecureFlagPolicy
     }},dismissButton={Btn("Отмена"){edit=false}})
 }
 
-@Composable fun AccessDialog(vm:ScreenModel,p:Profile,dismiss:()->Unit) {
-    var lines by remember { mutableStateOf(p.checks.joinToString("\n")) }
-    val urls=lines.lines().map{it.trim()}.filter{it.isNotEmpty()}.distinct()
-    val valid=urls.size<=50 && urls.all(::validSite)
-    HubbleDialog(onDismissRequest=dismiss,title={T("Проверка доступа",19)},text={
-        Column(Modifier.verticalScroll(rememberScrollState())){
-            T("По одному адресу HTTP или HTTPS на строку. Для подписок все сайты должны ответить при выборе сервера.",14,Secondary)
-            V(8)
-            HubbleField(lines,{lines=it},Modifier.fillMaxWidth(),minLines=3,maxLines=6,placeholder={T("https://example.org/",14,Muted)})
-            V(10)
-            if(!valid) T("До 50 адресов без логина, параметров и фрагмента.",13,Bad)
-            if(!p.connected) T("Для ручной проверки подключи профиль.",13,Muted)
-            else if(urls.isNotEmpty()&&urls==p.checks) {
-                Btn("Проверить сейчас",R.drawable.i_activity,Modifier.fillMaxWidth(),enabled=vm.request==null){vm.checkAccess(p.id)}
-                vm.result?.let { V(8);T(it,14,Secondary) }
-                if(urls.size>1) urls.forEachIndexed { index,site ->
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        T(site,13,Secondary,mod=Modifier.weight(1f))
-                        if(vm.request==null) Tool(R.drawable.i_activity,"Проверить адрес ${index+1}",Accent) {
-                            vm.checkAccess(p.id,index)
-                        }
-                    }
-                }
-            }
-        }
-    },confirmButton={Btn("Сохранить",enabled=valid && vm.request==null,primary=true){
-        vm.persist(vm.data.copy(profiles=vm.data.profiles.map { if(it.id==p.id)it.copy(checks=urls) else it })){dismiss()}
-    }},dismissButton={Btn("Закрыть",click=dismiss)})
-}
-
 internal fun validSite(site:String):Boolean=runCatching {
     val uri=java.net.URI(site)
     site.length<=2048 && uri.scheme in listOf("https","http") && !uri.host.isNullOrBlank() &&

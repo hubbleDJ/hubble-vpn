@@ -174,8 +174,17 @@ class ScreenModel(application: Application, private val saved: SavedStateHandle)
     fun refreshGeo() {
         run(Request(Command.REFRESH),background=true){client.refreshGeo()}
     }
+    internal var siteResults by mutableStateOf<Map<Pair<String,String>,SiteMeasurement>>(emptyMap())
+        private set
     fun checkAccess(id:String,index:Int?=null) {
-        run(Request(Command.PING,id,index),background=true){client.access(id,index)}
+        val source=data.profiles.find {it.id==id} ?: return
+        val checks=source.checks
+        run(Request(Command.PING,id,index),background=true){
+            val response=client.access(id,index)
+            siteResults=siteResults.filterKeys { (pid,value)->pid!=id || index!=null && checks.getOrNull(index)!=value } +
+                response.reports.mapIndexedNotNull { i,site -> checks.getOrNull(index?:i)?.let { (id to it) to SiteMeasurement(source.activeNodeId,System.currentTimeMillis(),site) } }.toMap()
+            response
+        }
     }
     fun approval(granted:Boolean) {
         val req=pendingCommand ?:return

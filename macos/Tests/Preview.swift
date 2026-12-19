@@ -425,6 +425,21 @@ struct RenderTest {
       _ = try await view.evaluateJavaScript("location.hash='#\(route)'")
       try await check("document.querySelector('\(selector)') && document.querySelector('main').scrollWidth<=document.querySelector('main').clientWidth && document.documentElement.scrollWidth<=innerWidth",route)
       if route != "main" { try await savePreview(route.split(separator:"/").last! + ".png") }
+      if route == "profile/personal/access" {
+        try await check("document.querySelectorAll('[data-service-choice] option').length>=8","service catalog")
+        _ = try await view.evaluateJavaScript("""
+          (()=>{for(const [attr,value] of [['service-choice','instagram'],['service-mode','preferred']]){
+            const el=document.querySelector('[data-'+attr+']'); el.value=value;
+            el.dispatchEvent(new Event('change',{bubbles:true}));
+          }})()
+          """)
+        try await check("document.querySelector('[data-service-mode]').value==='preferred' && !document.querySelector('[data-access-url]')","service choice")
+        try await check("document.querySelectorAll('.service-step').length===3 && document.querySelector('.service-detail').open","partial service details")
+        try await savePreview("access-services.png")
+        _ = try await view.evaluateJavaScript("document.querySelector('[data-action=preview-service-routes]').click()")
+        try await check("document.querySelector('.service-preview code')?.textContent==='domain:i.ytimg.com' && document.querySelectorAll('.service-preview code').length===1","only exact direct hosts")
+        _ = try await view.evaluateJavaScript("document.querySelector('[data-action=cancel-service-routes]').click()")
+      }
       if route == "profiles" {
         _ = try await view.evaluateJavaScript("""
           (()=>{const input=document.querySelector('#profile-search');
@@ -1380,7 +1395,8 @@ private final class TrayTestHandler: NSObject, WKScriptMessageHandlerWithReply {
     } else if !path.hasPrefix("/api/hvpn/state") { return replyHandler(nil, "Unexpected request") }
     let selected = actions.last != "disconnect"
     let profiles: [[String:Any]] = [
-      ["id":"personal","name":"Личный","type":"subscription","icon":"person","autoConnect":true,"configs":[
+      ["id":"personal","name":"Личный","type":"subscription","icon":"person","autoConnect":true,
+       "accessChecks":[["id":"video","url":"https://www.youtube.com/","service":"youtube","mode":"diagnostic"]],"configs":[
         ["id":"first","name":"Первая подписка","servers":[["id":"other","name":"Другой сервер","type":"vless","parameterValues":["x-durev-prio":"2","concurrency":"8","x-durev-fixed":"true"]]]],
         ["id":"second","name":"Вторая подписка","sourceId":"src-shared","servers":[["id":"sample","name":"Тестовый сервер",
           "supportStatus":"supported","ignoredParameters":["concurrency","x-durev-block","x-durev-type"],
@@ -1423,6 +1439,11 @@ private final class TrayTestHandler: NSObject, WKScriptMessageHandlerWithReply {
       ],"settings":["switchThresholdMs":800]],
       "readiness":["daemon":true,"ipModeControl":true,"geoUpdates":true,"probeConcurrency":true,"profileLatency":true,"operationDetails":true,"vlessImport":true,"vlessBatchImport":true],"operations":operations,
       "operation":operations.last ?? [:],"runtime":["enforcementActive":true,
+        "accessResults":["personal:video":["status":"partial","url":"https://www.youtube.com/","steps":[
+          ["Label":"Страница","Host":"www.youtube.com","Route":"via","Profile":"personal","State":"ok","Status":200,"MS":104],
+          ["Label":"JavaScript","Host":"i.ytimg.com","Route":"direct","Profile":"general","State":"ok","Status":200,"MS":130],
+          ["Label":"Видео","Host":"","Route":"","Profile":"","State":"partial","MS":0,"Note":"Нет открытой ссылки на поток"]
+        ]]],
         "ipMode":["active":"auto","saved":"auto"],"geodata":["updatedAt":1797418200000,"nextCheckAt":1797504600000],"profiles":runtime]
     ]
     if pause && path.hasPrefix("/api/hvpn/state") {

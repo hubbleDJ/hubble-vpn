@@ -19,13 +19,19 @@ python3 -B release/prepare.py
 
 Не включайте в релиз хранилища профилей, экспортированные архивы, локальные журналы или образы эмулятора. Для проверки готового релиза на Mac скомпилируйте `macos/Tests/UpdateCheck.swift` вместе с `macos/App/Updates.swift` и передайте путь к каталогу подготовленной версии и флаг `--online`. Тест не запускает установку.
 
+## Каталог проверок
+
+Каталог обновляется независимо от версии приложения. В `internal/sitecheck/services.json` увеличь `revision`, сохрани прежние идентификаторы сервисов и задай разрешённые домены. Каталог содержит только данные. Произвольные сценарии и код в нём не поддерживаются.
+
+Запусти `python3 -B release/sign-services.py` на машине с ключом релизов, затем `go test ./internal/sitecheck`. Скрипт создаёт публичный `internal/sitecheck/services.signed.json`. Обновление станет доступно клиентам после публикации обоих файлов в ветке `main`. При ошибке загрузки или проверки подписи клиент сохраняет предыдущую версию.
+
 ## Проверка докачки
 
 Тест macOS имитирует обрыв загрузки подписанного PKG, повторный запуск, ответы HTTP 200, 206 и 416 и повреждение файла. Флаг `--online` дополнительно проверяет докачку последнего мегабайта опубликованного пакета с GitHub. Тест использует временный каталог и не открывает установщик.
 
 ```sh
 xcrun swiftc -swift-version 5 -parse-as-library macos/App/Updates.swift macos/Tests/ResumeCheck.swift -o build/ResumeCheck
-build/ResumeCheck dist/v0.4.2 --online
+build/ResumeCheck dist/v0.4.3 --online
 (cd android && ./gradlew :app:testLiveDebugUnitTest --tests dev.hvpn.UpdateDownloadTest)
 ```
 

@@ -225,12 +225,13 @@ enum class Panel { MAIN, SIDE, NAV }
     dismissButton:(@Composable ()->Unit)?=null,
     title:@Composable ()->Unit,
     text:(@Composable ()->Unit)?=null,
-    securePolicy:SecureFlagPolicy=SecureFlagPolicy.Inherit
+    securePolicy:SecureFlagPolicy=SecureFlagPolicy.Inherit,
+    wide:Boolean=false
 ) {
     AlertDialog(
         onDismissRequest=onDismissRequest,
-        properties=DialogProperties(securePolicy=securePolicy,decorFitsSystemWindows=false),
-        modifier=Modifier.safeDrawingPadding().border(1.dp,Rim,PopupShape),
+        properties=DialogProperties(securePolicy=securePolicy,decorFitsSystemWindows=false,usePlatformDefaultWidth=!wide),
+        modifier=Modifier.safeDrawingPadding().then(if(wide) Modifier.width(560.dp).heightIn(max=490.dp) else Modifier).border(1.dp,Rim,PopupShape),
         shape=PopupShape,containerColor=PopupColor,tonalElevation=0.dp,
         title={ CompositionLocalProvider(DialogTitle provides true) { title() } },
         text=text,

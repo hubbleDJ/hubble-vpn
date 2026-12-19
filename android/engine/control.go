@@ -19,6 +19,7 @@ import (
 	"hvpn/core"
 	"hvpn/drivers/custom"
 	"hvpn/internal/packet"
+	"hvpn/internal/sitecheck"
 )
 
 type ruleSet struct {
@@ -65,16 +66,19 @@ type request struct {
 }
 type pushKey struct{}
 type response struct {
-	Collected       bool             `json:",omitempty"`
-	DirectMS        int64            `json:",omitempty"`
-	ExitAt          map[string]int64 `json:",omitempty"`
-	Sites           []siteCheck      `json:",omitempty"`
-	Observations    []observation    `json:",omitempty"`
-	RetryInSeconds  map[string]int   `json:",omitempty"`
-	RejectedProfile string           `json:",omitempty"`
-	Rejected        []rejectedNode   `json:",omitempty"`
-	PushNode        string           `json:",omitempty"`
-	Pushed          []string         `json:",omitempty"`
+	Services        *sitecheck.Catalog `json:",omitempty"`
+	Ticket          *sitecheck.Ticket  `json:",omitempty"`
+	Collected       bool               `json:",omitempty"`
+	DirectMS        int64              `json:",omitempty"`
+	ExitAt          map[string]int64   `json:",omitempty"`
+	Sites           []siteCheck        `json:",omitempty"`
+	SitesAt         int64              `json:",omitempty"`
+	Observations    []observation      `json:",omitempty"`
+	RetryInSeconds  map[string]int     `json:",omitempty"`
+	RejectedProfile string             `json:",omitempty"`
+	Rejected        []rejectedNode     `json:",omitempty"`
+	PushNode        string             `json:",omitempty"`
+	Pushed          []string           `json:",omitempty"`
 	Error           string
 	Bundle          string            `json:",omitempty"`
 	Results         []int64           `json:",omitempty"`
@@ -86,6 +90,7 @@ type response struct {
 	Ping            map[string]int64
 }
 type engine struct {
+	browser   sitecheck.Browser
 	core      *core.Core
 	up        *uplink
 	capture   *packet.Stack
@@ -454,6 +459,39 @@ func (e *engine) execute(r request, out *response) error {
 		defer func() { e.transport.login = nil }()
 	}
 	switch r.Op {
+	case "services", "refresh-services":
+		if r.Op == "refresh-services" {
+			if err := sitecheck.Update(ctx, os.Getenv("HVPN_CHECKS_DIR"), e.core.DialContext); err != nil {
+				return errors.New("Не удалось обновить каталог. Сохранена проверенная версия.")
+			}
+		}
+		out.Services = sitecheck.Current()
+		if e.monitor != nil && r.Profile != "" {
+			if st, err := e.core.Status(r.Profile); err == nil && st.SessionID != 0 {
+				e.monitor.mu.Lock()
+				cached := e.monitor.samples[r.Profile]
+				e.monitor.mu.Unlock()
+				if cached.session == st.SessionID && time.Since(cached.sitesAt) < time.Minute {
+					out.Sites, out.SitesAt = cached.sites, cached.sitesAt.UnixMilli()
+				}
+			}
+		}
+		return nil
+	case "close-diagnostic":
+		e.browser.Close()
+		return nil
+	case "browser-diagnostic":
+		sites := e.checks(r.Profile)
+		st, err := e.core.Status(r.Profile)
+		if err != nil || e.capture == nil || r.Index == nil || *r.Index < 0 || *r.Index >= len(sites) {
+			return core.ErrLost
+		}
+		ticket, err := e.browser.Start(context.Background(), e.core, st, sitecheck.Decode(sites[*r.Index]))
+		if err != nil {
+			return err
+		}
+		out.Ticket = &ticket
+		return nil
 	case "parse":
 		var nodes []descriptor
 		var err error
@@ -608,6 +646,7 @@ func main() {
 		return
 	}
 	runTransfer()
+	sitecheck.Load(os.Getenv("HVPN_CHECKS_DIR"))
 	// Only stdin/stdout carry the protocol. Third-party diagnostics never enter replies.
 	output := json.NewEncoder(os.Stdout)
 	os.Stdout = os.Stderr

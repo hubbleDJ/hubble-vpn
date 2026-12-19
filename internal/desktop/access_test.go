@@ -15,7 +15,7 @@ import (
 )
 
 func TestSiteDiagnosticsAreSafe(t *testing.T) {
-	site := accessSite{"video", "http://video.invalid/private-path"}
+	site := accessSite{ID: "video", URL: "http://video.invalid/private-path"}
 	for _, tc := range []struct {
 		err    error
 		reason string
@@ -36,7 +36,7 @@ func TestSiteDiagnosticsAreSafe(t *testing.T) {
 }
 
 func TestSiteHTTPFailure(t *testing.T) {
-	site := accessSite{"video", "http://video.invalid/"}
+	site := accessSite{ID: "video", URL: "http://video.invalid/"}
 	result := probeSite(t.Context(), site, func(context.Context, string, string) (net.Conn, error) {
 		client, server := net.Pipe()
 		go func() {

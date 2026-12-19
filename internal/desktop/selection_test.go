@@ -83,7 +83,7 @@ func selectionBoard(t *testing.T, ms int, partial bool) (*board, profile, *siteD
 	d := &siteDriver{delay: map[string]int{"live": ms, "partial": 200, "best": 469, "slower": 493, "low": 50, "archive": 10},
 		partial: map[string]bool{"live": partial, "partial": true}, sessions: map[string]*siteSession{}}
 	p := profile{ID: "x", Type: "subscription", Configs: []configuration{{ID: "sub", Enabled: true}},
-		AccessChecks: []accessSite{{"video", "http://video.invalid/"}, {"chat", "http://chat.invalid/"}, {"photo", "http://photo.invalid/"}}}
+		AccessChecks: []accessSite{{ID: "video", URL: "http://video.invalid/"}, {ID: "chat", URL: "http://chat.invalid/"}, {ID: "photo", URL: "http://photo.invalid/"}}}
 	var nodes []core.Node
 	for _, n := range []server{{"live", true, true, -1, false}, {"slower", true, true, 1, false}, {"low", true, true, -2, false}, {"partial", true, true, 5, false}, {"best", true, true, 1, false}, {"archive", true, true, 30, false}} {
 		archive := n.ID == "archive"

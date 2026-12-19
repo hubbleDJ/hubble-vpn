@@ -12,6 +12,7 @@ for name in ("index.html", "styles.css"):
     (web / name).write_bytes((root / "Web" / name).read_bytes())
 # WebKit does not load ES modules from file: on all supported macOS versions.
 app = (root / "Web/app.js").read_text()
+app = app.replace('/* embedded service catalog */ null', (root.parent / "internal/sitecheck/services.json").read_text())
 def module(match):
     names, src = match.groups()
     body = (root / "Web" / src).read_text()

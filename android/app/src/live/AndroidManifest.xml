@@ -18,6 +18,9 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>
         </provider>
         <service android:name=".SyncJob" android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <activity android:name=".BrowserDiagnosticActivity" android:exported="false"
+            android:excludeFromRecents="true" android:process=":diagnostic"
+            android:theme="@android:style/Theme.Material.NoActionBar"/>
         <activity android:name=".WidgetActionActivity" android:exported="false"
             android:taskAffinity="" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar"/>

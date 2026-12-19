@@ -173,6 +173,19 @@ func (c *Core) Route(host string) (Route, error) {
 	return r, err
 }
 
+// Ignores reports a deliberate exclusion (including geo rules). Adding an
+// exact Via rule cannot override it. Keep it out of remediation previews.
+func (c *Core) Ignores(profileID, host string) bool {
+	d, err := parseHost(host)
+	if err != nil {
+		return false
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	p := c.profiles[profileID]
+	return p != nil && match(p.rules, d) == Ignore
+}
+
 // A tunnel may reserve its exact TCP management endpoint. Only the actual
 // dial target qualifies, never SNI, a subnet or all traffic on the same port.
 type directEndpoint interface{ DirectEndpoint() string }

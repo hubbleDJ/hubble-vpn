@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hvpn/core"
+	"hvpn/internal/sitecheck"
 	"maps"
 	"net"
 	"net/netip"
@@ -528,7 +529,7 @@ func readArchive(data []byte, stage bool) (object, error) {
 				generalAuto = flag(p, "autoConnect")
 				for _, item := range list(p, "accessChecks") {
 					row, _ := item.(object)
-					generalChecks = append(generalChecks, text(row, "url"))
+					generalChecks = append(generalChecks, importCheck(row))
 				}
 				if !validChecks(generalChecks) {
 					generalChecks = nil
@@ -569,7 +570,7 @@ func readArchive(data []byte, stage bool) (object, error) {
 		checks := []string{}
 		for _, check := range list(p, "accessChecks") {
 			row, _ := check.(object)
-			checks = append(checks, text(row, "url"))
+			checks = append(checks, importCheck(row))
 		}
 		if !validChecks(checks) {
 			saved()
@@ -610,4 +611,7 @@ func readArchive(data []byte, stage bool) (object, error) {
 		item["dependencies"] = needs
 	}
 	return object{"library": library, "storedSources": incompatible, "geoNames": names, "otherGeo": len(a.Geo) - len(geo), "profiles": profiles, "sets": sets, "generalRoute": general, "generalIcon": generalIcon, "generalAutoConnect": generalAuto, "generalChecks": generalChecks, "stored": shelf, "skipped": skipped, "omitted": omitted, "settings": a.Settings, "desktopSettings": a.Settings != nil, "databases": a.Databases != nil}, nil
+}
+func importCheck(row object) string {
+	return sitecheck.Spec{URL: text(row, "url"), Mode: text(row, "mode"), Service: text(row, "service")}.Encode()
 }

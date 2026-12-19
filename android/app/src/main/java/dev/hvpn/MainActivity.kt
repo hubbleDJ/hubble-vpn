@@ -62,7 +62,7 @@ class MainActivity : ComponentActivity() {
         val preview=BuildConfig.DEBUG && model.client.demo
         if(preview && savedInstanceState==null) model.fixture(intent.getIntExtra("scenario",0))
         val television=resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
-            (preview && intent.getBooleanExtra("tv",false))
+            (BuildConfig.DEBUG && intent.getBooleanExtra("tv",false))
         if(television) {
             androidx.core.view.WindowCompat.getInsetsController(window,window.decorView)
                 .hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())

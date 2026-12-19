@@ -163,6 +163,7 @@ private final class DashboardWebView: WKWebView {
 
 @MainActor
 final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
+  private let serviceBrowser = ServiceBrowser()
   let tray = TrayCache()
   private var transferring = false
   private let updates = AppUpdates()
@@ -187,6 +188,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnBackgroundBlur")
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnRoutingProfiles")
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnUpdate")
+    config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnBrowser")
     let view = DashboardWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
     view.uiDelegate = self
@@ -233,6 +235,10 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                              replyHandler: @escaping (Any?, String?) -> Void) {
     guard message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url) else {
       replyHandler(nil, "Запрос недоступен")
+      return
+    }
+    if message.name == "hvpnBrowser", let ticket = message.body as? [String: Any] {
+      Task { @MainActor in replyHandler(await serviceBrowser.run(ticket),nil) }
       return
     }
     if message.name == "hvpnUpdate", let action = message.body as? String {

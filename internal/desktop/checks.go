@@ -3,13 +3,14 @@ package desktop
 import (
 	"context"
 	"errors"
-	"net"
+
 	"sort"
 	"sync"
 	"time"
 
 	"hvpn/core"
 	"hvpn/drivers/xray"
+	"hvpn/internal/sitecheck"
 )
 
 type manualDirectCheck struct{}
@@ -153,17 +154,36 @@ func (b *board) recoverUnhealthy(ctx context.Context, k *core.Core, start core.S
 	}
 	p := b.pub.prefs.profile(id)
 	_, current := b.ranked(p, st.NodeID)
-	if !current.failed && !b.failedSite(p) {
+	failedSites := b.failedSites(p)
+	if !current.failed && len(failedSites) == 0 {
 		b.clearRetry(id)
 		return false
 	}
+	serviceFailure := !current.failed
 	current.ID, current.failed = st.NodeID, true
 	var review accessReview
 	b.mu.Unlock()
-	err := k.Failover(ctx, id, st.SessionID, review.checks(p))
+	var err error
+	var confirmed []sitecheck.Report
+	at := milliseconds()
+	if serviceFailure {
+		confirmed, err = sitecheck.Recover(ctx, k, st, failedSites, review.checks(p), 5*time.Second)
+	} else {
+		err = k.Failover(ctx, id, st.SessionID, review.checks(p))
+	}
 	b.mu.Lock()
 	live, after := b.status(id)
 	if ctx.Err() != nil || live != k || !b.wanted[id] {
+		return true
+	}
+	if serviceFailure && after.SessionID == st.SessionID && after.State == core.Connected {
+		b.publishAccess(id, samplesFor(failedSites, confirmed, at))
+		b.measured[id] = time.Now()
+		b.clearRetry(id)
+		if !sitecheck.Accepted(confirmed) {
+			b.log.add(object{"profileId": id, "trigger": "switch_failed", "error": "Подходящей замены нет. Сохраняем подключение до следующей проверки."}, false)
+			b.flush()
+		}
 		return true
 	}
 	if b.recordRejected(id, &review, &current, nil) {
@@ -397,7 +417,7 @@ func (b *board) selectMeasured(ctx context.Context, k *core.Core, start core.Sta
 	if ctx.Err() != nil || live != k || !b.wanted[id] || st.State != core.Connected || start.SessionID != st.SessionID {
 		return false
 	}
-	if b.failedSite(p) {
+	if len(b.failedSites(p)) > 0 {
 		current.ID = st.NodeID
 		current.failed = true
 	}
@@ -486,7 +506,7 @@ func (b *board) check(ctx context.Context, p profile, cid string, latency bool) 
 	}
 	sites := p.AccessChecks
 	if len(sites) == 0 && p.ID == core.General && latency {
-		sites = append(sites, accessSite{"", "https://www.gstatic.com/generate_204"})
+		sites = append(sites, accessSite{URL: "https://www.gstatic.com/generate_204"})
 	}
 	if len(sites) == 0 {
 		b.mu.Lock()
@@ -494,42 +514,72 @@ func (b *board) check(ctx context.Context, p profile, cid string, latency bool) 
 		b.mu.Unlock()
 		return nil, "Добавь сайт во вкладке «Проверка доступа»."
 	}
-	checked, available := 0, 0
+	if cid != "" {
+		var target []accessSite
+		for _, site := range sites {
+			if site.ID == cid {
+				target = append(target, site)
+			}
+		}
+		if len(target) == 0 {
+			return nil, "Список проверок изменился."
+		}
+		sites = target
+	}
+	checked, available, partial := 0, 0, 0
 	var failures []siteResult
 	var first int64
-	for _, site := range sites {
-		if cid != "" && site.ID != cid {
-			continue
-		}
-		key := p.ID + ":" + site.ID
+	at := milliseconds()
+	dial := sitecheck.Pinned(k, p.ID, st.SessionID)
+	var reports []sitecheck.Report
+	if !latency {
 		b.mu.Lock()
-		if site.ID != "" {
-			b.access[key] = object{"status": "checking", "url": site.URL}
+		for _, site := range sites {
+			b.access[p.ID+":"+site.ID] = object{"status": "checking", "url": site.URL, "startedAt": at, "mode": site.Mode, "service": site.Service}
 		}
 		b.mu.Unlock()
-		sample := probeSite(ctx, site, func(ctx context.Context, network, address string) (net.Conn, error) {
-			return k.DialProfile(ctx, p.ID, st.SessionID, network, address)
-		})
+		reports = sitecheck.Run(ctx, sites, dial, sitecheck.Options{Full: true, Route: sitecheck.Routes(k, p.ID)})
+		defer func() {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			for _, site := range sites {
+				key := p.ID + ":" + site.ID
+				if v := b.access[key]; v["startedAt"] == at && v["status"] == "checking" {
+					delete(b.access, key)
+				}
+			}
+		}()
+	}
+	for i, site := range sites {
+		var report sitecheck.Report
+		if latency {
+			report = sitecheck.Probe(ctx, site, dial, sitecheck.Options{})
+		} else {
+			report = reports[i]
+		}
+		sample := sampleFor(site, report, at)
 		elapsed, ok := sample.ms, sample.ok
 		b.mu.Lock()
 		live, current := b.status(p.ID)
 		if ctx.Err() != nil || live != k || current.SessionID != st.SessionID || current.State != core.Connected {
-			if b.access[key]["status"] == "checking" {
-				delete(b.access, key)
-			}
 			b.mu.Unlock()
 			return nil, "Подключение изменилось во время проверки."
 		}
 		now := milliseconds()
 		checked++
+		if sample.report.State == sitecheck.Partial {
+			partial++
+		}
 		if ok {
 			if available == 0 {
 				first = elapsed
 			}
 			available++
 		}
-		b.publishAccess(p.ID, []siteResult{sample})
-		if !ok && p.Type == "subscription" {
+		if !latency || !fresh(b.access[p.ID+":"+site.ID]) {
+			b.publishAccess(p.ID, []siteResult{sample})
+		}
+		if sample.report.Blocks() && p.Type == "subscription" {
 			failures = append(failures, sample)
 			delete(b.measured, p.ID)
 		}
@@ -551,6 +601,10 @@ func (b *board) check(ctx context.Context, p profile, cid string, latency bool) 
 		b.mu.Unlock()
 	}
 	result := object{"checkedCount": checked, "availableCount": available}
+	if available == 0 && partial > 0 && !latency {
+		result["partialCount"] = partial
+		return result, ""
+	}
 	if available == 0 {
 		if ctx.Err() == nil && link != nil {
 			if msg := uplinkMessage(b.a.recheck(link)); msg != "" {

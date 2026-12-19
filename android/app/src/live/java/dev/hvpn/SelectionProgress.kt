@@ -5,6 +5,7 @@ import org.json.JSONObject
 // Never surface raw network errors, URLs or the native engine log.
 internal fun rejectionReason(code:String)=when(code) {
     "context deadline exceeded" -> "Время ожидания истекло"
+    "service_unavailable" -> "Нет подходящей замены. Сохраняем подключение до следующей проверки."
     "session did not pass profile access checks" -> "Не прошла проверка сайтов профиля"
     "control TLS handshake failed" -> "Сбой контрольного TLS-соединения"
     "invalid or unsupported configuration" -> "Конфигурация несовместима"

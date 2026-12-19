@@ -11,18 +11,19 @@ import (
 // egress owns all sockets opened through one session. It also works for
 // General, for which transport is nil and dialer is supplied by the host.
 type egress struct {
-	id         uint64
-	choice     candidate
-	since      time.Time
-	firstReady bool
-	dialer     Dialer
-	transport  Session
-	done       <-chan struct{}
-	ctx        context.Context
-	cancel     context.CancelFunc
-	rx, tx     atomic.Uint64
-	mu         sync.Mutex
-	conns      map[*stream]struct{}
+	id                         uint64
+	choice                     candidate
+	since                      time.Time
+	firstReady                 bool
+	preference, preferredTotal int
+	dialer                     Dialer
+	transport                  Session
+	done                       <-chan struct{}
+	ctx                        context.Context
+	cancel                     context.CancelFunc
+	rx, tx                     atomic.Uint64
+	mu                         sync.Mutex
+	conns                      map[*stream]struct{}
 }
 
 func newEgress(id uint64, choice candidate, d Dialer, s Session) *egress {

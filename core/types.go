@@ -102,8 +102,12 @@ type SessionCheck func(context.Context, Dialer) bool
 // only sanitized errors, serially (in completion order for FirstReady).
 // Neither callback publishes a route. Interactive authentication stays serial.
 type CandidateChecks struct {
-	Verify   func(context.Context, Node, Dialer) bool
-	Rejected func(Node, error)
+	// Preference is evaluated only after Verify succeeds. Missing optional
+	// services cannot disqualify the sole working exit.
+	Preference    func(Node) int
+	MaxPreference int
+	Verify        func(context.Context, Node, Dialer) bool
+	Rejected      func(Node, error)
 }
 
 // SelectionProgress contains no endpoints, credential material or driver messages.
