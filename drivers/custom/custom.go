@@ -32,12 +32,14 @@ type Settings struct {
 }
 type Profile struct {
 	Settings
-	Kind         string
-	Seed         []byte
-	PresharedKey []byte         `json:"-"`
-	AllowedIPs   []netip.Prefix `json:"-"`
-	MTU          int            `json:"-"`
-	Keepalive    *int           `json:"-"`
+	Kind               string
+	Seed               []byte
+	AWG                map[string]string `json:"-"`
+	Addresses, DNSList []netip.Addr      `json:"-"`
+	PresharedKey       []byte            `json:"-"`
+	AllowedIPs         []netip.Prefix    `json:"-"`
+	MTU                int               `json:"-"`
+	Keepalive          *int              `json:"-"`
 }
 
 func (p Profile) Node() (core.Node, error) {
@@ -65,11 +67,11 @@ func (p Profile) Node() (core.Node, error) {
 		addr, _ := netip.ParseAddr(p.IP)
 		dns, _ := netip.ParseAddr(p.DNS)
 		key, err := base64.StdEncoding.DecodeString(p.Key)
-		if (len(p.PresharedKey) != 0 && len(p.PresharedKey) != 32) || err != nil || len(key) != 32 || !addr.Is4() || !dns.Is4() {
+		if (len(p.PresharedKey) != 0 && len(p.PresharedKey) != 32) || err != nil || len(key) != 32 || !addr.IsValid() || !dns.IsValid() || addr.Zone() != "" || dns.Zone() != "" {
 			return core.Node{}, core.ErrConfig
 		}
 		for _, prefix := range p.AllowedIPs {
-			if !prefix.IsValid() || !prefix.Addr().Is4() {
+			if !prefix.IsValid() {
 				return core.Node{}, core.ErrConfig
 			}
 		}
@@ -93,8 +95,27 @@ func (p Profile) Node() (core.Node, error) {
 		raw = append(raw, prefix.Masked().String()...)
 		raw = append(raw, 0)
 	}
+	awg, family, err := p.AWGConfig()
+	if err != nil {
+		return core.Node{}, err
+	}
+	if p.Kind != Home {
+		family = p.Kind
+	}
+	raw = append(raw, awg...)
+	for _, values := range [][]netip.Addr{p.Addresses, p.DNSList} {
+		for _, v := range values {
+			if !v.IsValid() || v.Zone() != "" || v.IsMulticast() || v.IsUnspecified() {
+				return core.Node{}, core.ErrConfig
+			}
+		}
+	}
+	if len(p.Addresses)+len(p.DNSList) > 0 {
+		extra, _ := json.Marshal([]any{p.Addresses, p.DNSList})
+		raw = append(raw, extra...)
+	}
 	hash := sha256.Sum256(append(append(raw, p.PublicKey()...), p.PresharedKey...))
-	return core.Node{ID: hex.EncodeToString(hash[:16]), Protocol: p.Kind}, nil
+	return core.Node{ID: hex.EncodeToString(hash[:16]), Protocol: p.Kind, Family: family}, nil
 }
 
 func (p Profile) PublicKey() string {
@@ -138,7 +159,7 @@ func (d Driver) Open(ctx context.Context, t core.Target) (core.Session, error) {
 	}
 	addr := net.JoinHostPort(p.Host, strconv.Itoa(p.Port))
 	if p.Kind == Home {
-		if d.IPMode == "ipv6" {
+		if d.IPMode == "ipv6" && !strings.Contains(p.IP, ":") && len(p.Addresses) == 0 {
 			return nil, core.ErrConfig
 		}
 		return p.home(ctx, d.Direct, addr)

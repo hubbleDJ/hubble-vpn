@@ -86,6 +86,12 @@ func New(cfg Config, drivers map[string]Driver, direct Dialer) (*Core, error) {
 	}
 	c.shared = make(map[probeKey]*sharedProbe)
 	for i, spec := range cfg.Profiles {
+		spec = ApplyPolicy(spec)
+		for _, n := range spec.Nodes {
+			if n.Family == "cstp" && (len(spec.Nodes) != 1 || n.Archive || spec.AutoConnect) {
+				return nil, ErrConfig
+			}
+		}
 		if strings.TrimSpace(spec.ID) == "" || spec.ID == General || c.profiles[spec.ID] != nil {
 			return nil, fmt.Errorf("invalid or duplicate profile %d", i+1)
 		}
@@ -248,6 +254,10 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 	a := &attempt{id: c.nextID, cancel: cancel, checks: checks, parallel: opts.Candidates.Verify != nil}
 	a.fast = opts.FirstReady && a.parallel && (p.active == nil || session != 0)
 	plan, spec := c.selectionPlan, &profile{id: p.id, nodes: p.nodes}
+	var current Node
+	if p.active != nil {
+		current = p.active.choice.node
+	}
 	if a.fast && (session != 0 || p.lastError != "" && opts.SavedNode == "") {
 		spec.lastSuccess, spec.cursor = p.lastSuccess, p.cursor
 	}
@@ -270,19 +280,42 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 
 	var e *egress
 	var err error
-	if a.fast {
-		e, err = plan.firstReady(ctx, spec, a, opts)
-	} else if session != 0 {
+	if !a.fast && session != 0 {
 		var choices []candidate
 		for _, node := range ranked {
 			for _, n := range spec.nodes {
+				// A latency-only upgrade must not demote the active protocol.
+				// Failover re-evaluates all eligible groups independently.
+				if opts.Candidates.Verify != nil && current.ID != "" && current.Archive == n.Archive && n.Group > current.Group {
+					continue
+				}
 				if n.ID == node && !n.Disabled && plan.drivers[n.Protocol] != nil {
 					choices = append(choices, candidate{node: n})
 					break
 				}
 			}
 		}
-		e, err = plan.tryRanked(ctx, spec, a, choices, limit, nil)
+		slices.SortStableFunc(choices, func(l, r candidate) int {
+			if l.node.Archive != r.node.Archive {
+				if l.node.Archive {
+					return 1
+				}
+				return -1
+			}
+			return l.node.Group - r.node.Group
+		})
+		err = ErrNoServers
+		for len(choices) > 0 {
+			end := 1
+			for end < len(choices) && choices[end].node.Group == choices[0].node.Group && choices[end].node.Archive == choices[0].node.Archive {
+				end++
+			}
+			e, err = plan.tryRanked(ctx, spec, a, choices[:end], limit, nil)
+			if err == nil || err == ErrAuth || ctx.Err() != nil {
+				break
+			}
+			choices = choices[end:]
+		}
 	} else {
 		// With a live session, retain ranked replacement, but reserve
 		// time for opening the replacement even on a large catalog.
@@ -294,7 +327,7 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 			ctx, stop = context.WithTimeout(ctx, 45*time.Second)
 			defer stop()
 		}
-		e, err = plan.establish(ctx, spec, a, opts.SavedNode)
+		e, err = plan.selectTiered(ctx, spec, a, opts)
 	}
 	c.mu.Lock()
 	// A cancelled driver may finish after a subsequent successful connect.

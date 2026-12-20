@@ -52,7 +52,7 @@ internal fun Snapshot.duplicateProfile(id: String, newId: String, name: String):
     val clone = Profile(
         newId, name.trim(), original.icon, original.type, route = rules?.id, privateRoute = draft?.id ?: rules?.id,
         sources = original.sources.map(::duplicate), archive = original.archive.map(::duplicate),
-        description=original.description, customCount = original.customCount, all = original.all, checks=original.checks, username=original.username, otp=original.otp
+        description=original.description, protocolPolicy=original.protocolPolicy, customCount = original.customCount, all = original.all, checks=original.checks, username=original.username, otp=original.otp
     )
     val next = copy(
         profiles = profiles.toMutableList().apply { add(index + 1, clone) },

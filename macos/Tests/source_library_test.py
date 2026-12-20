@@ -310,8 +310,9 @@ class SourceLibraryTest(unittest.TestCase):
         self.s=HvpnStore(self.root)
         self.assertEqual(eligible('one'),[])
         self.assertEqual(eligible('two'),['EU','Other'])
-        self.assertTrue(self.s.profile('two')['archive'][0]['filtered'])
-        self.assertFalse(self.s.profile('one')['archive'][0]['filtered'])
+        # Deleted subscription entries must not remain eligible via the archive.
+        self.assertEqual(self.s.profile('two')['archive'], [])
+        self.assertEqual(self.s.profile('one')['archive'], [])
         self.assertEqual(self.s.profile('one')['configs'][0]['servers'][1]['priority'],19)
         state=self.s.public_state()
         state['profiles'][0]['configs'][0]['filters']=[]

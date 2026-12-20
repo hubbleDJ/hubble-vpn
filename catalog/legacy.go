@@ -20,10 +20,12 @@ type oldStore struct {
 		Kind string
 		Key  []byte
 		Peer *struct {
-			MTU       int
-			Keepalive *int
-			Allowed   []netip.Prefix
-			PSK       []byte
+			MTU                int
+			Keepalive          *int
+			Allowed            []netip.Prefix
+			PSK                []byte
+			AWG                map[string]string
+			Addresses, DNSList []netip.Addr
 		}
 	}
 	CustomKeys    map[string][]byte
@@ -54,6 +56,7 @@ type oldState struct {
 }
 
 type oldProfile struct {
+	ProtocolPolicy                     string
 	CustomSourceID                     string
 	Custom                             custom.Settings
 	Description                        string
@@ -128,7 +131,7 @@ func fromStore(root *os.Root) (*Catalog, error) {
 			return nil, ErrFormat
 		}
 		c.data.Names[op.ID] = op.Name
-		p := core.Profile{ID: op.ID, AutoConnect: op.AutoConnect}
+		p := core.Profile{ID: op.ID, ProtocolPolicy: op.ProtocolPolicy, AutoConnect: op.AutoConnect}
 		if err := c.rules(&p, op, state); err != nil {
 			return nil, err
 		}
@@ -147,6 +150,7 @@ func fromStore(root *os.Root) (*Catalog, error) {
 				}
 				entry.PresharedKey, entry.AllowedIPs = peer.PSK, peer.Allowed
 				entry.MTU, entry.Keepalive = peer.MTU, peer.Keepalive
+				entry.AWG, entry.Addresses, entry.DNSList = peer.AWG, peer.Addresses, peer.DNSList
 			}
 			node, err := entry.Node()
 			if err != nil {
@@ -240,7 +244,7 @@ func (c *Catalog) restore(root *os.Root) error {
 	for _, p := range c.data.Config.Profiles {
 		hint := hints.Profiles[p.ID]
 		for _, n := range p.Nodes {
-			if !n.Disabled && (n.Protocol == xray.Protocol && n.ID == hint.ServerID || n.Protocol == openvpn.Protocol && n.ID == hint.ConfigID) {
+			if _, ok := core.ProtocolGroup(p.ProtocolPolicy, n.Family); ok && !n.Disabled && (n.Protocol == xray.Protocol && n.ID == hint.ServerID || n.Protocol == openvpn.Protocol && n.ID == hint.ConfigID) {
 				c.data.Saved[p.ID] = n.ID
 				break
 			}
@@ -304,7 +308,7 @@ func (c *Catalog) servers(p *core.Profile, op oldProfile, saved oldStore) error 
 		}
 		c.data.Xray[id] = out
 		c.data.Servers[p.ID][id] = row.Name
-		p.Nodes = append(p.Nodes, core.Node{ID: id, Protocol: xray.Protocol, SharedProbe: true, Priority: row.Priority,
+		p.Nodes = append(p.Nodes, core.Node{ID: id, Protocol: xray.Protocol, Family: out.Family(), Transport: out.Transport(), SharedProbe: out.Family() != "cstp", Priority: row.Priority,
 			Disabled: disabled[id] || !enabled(row.Enabled), Archive: !present[id]})
 	}
 	return nil

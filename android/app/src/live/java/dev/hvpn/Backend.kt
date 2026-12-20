@@ -432,14 +432,52 @@ class Backend(private val app: Application) : Client {
         }
     }
 
-    private fun parse(material: Material):Source {
-        val result=engine().call("parse",JSONObject().put("raw",material.content).put("format",material.format))
-        result.checkError()
+    override suspend fun preview(text:String, uri:Uri?, subscription:Boolean, replaceId:String?, receive:(SourcePreview)->Unit)=operation {
+        val material=when {
+            subscription -> {
+                val link=text.trim()
+                if(!link.startsWith("https://",true) || link.length>8192 || link.any { it.isWhitespace() } || '#' in link)
+                    throw Problem("Нужна корректная HTTPS-ссылка подписки.")
+                download(link)
+            }
+            uri!=null -> {
+                if(uri.scheme!="content")throw Problem("Выбери файл через системный диалог.")
+                val bytes=app.contentResolver.openInputStream(uri)?.use { Vault.readBounded(it) } ?: throw Problem("Файл недоступен.")
+                Material(bytes.decodeToString().trim())
+            }
+            else -> Material(text.trim())
+        }
+        val result=parseResult(material)
+        val source=parse(material,result)
+        if(source.family!="Подписки") throw Problem("Выбери отдельный тип подключения для этого файла.")
+        val report=result.optJSONObject("Import")
+        val issues=report?.list("Skipped").orEmpty()
+        val summary=buildString {
+            append("Доступно ").append(source.servers.size).append(" из ").append(report?.optInt("Total") ?: source.servers.size)
+            append(" · дубликаты ").append(report?.optInt("Duplicates") ?: 0)
+            append(" · пропущено ").append(issues.size)
+            append("\n").append(source.servers.groupingBy { it.protocol }.eachCount().entries.joinToString("   ") { it.key+" · "+it.value })
+            for(issue in issues)append("\n№ ").append(issue.optInt("Index")).append(" · ").append(issue.optString("Reason"))
+        }
+        val before=replaceId?.let { secrets[it] }
+        receive(SourcePreview(summary) { name -> operation {
+            if(replaceId!=null && (before==null || secrets[replaceId]!=before))throw Problem("Источник изменился. Проверь его ещё раз.")
+            if(subscription)saveReviewedSubscription(replaceId,name,material.subscription,material)
+            else append(null,material,name,"static",replaceId,source)
+        } })
+        Reply(state)
+    }
+
+    private fun parseResult(material:Material):JSONObject =
+        engine().call("parse",JSONObject().put("raw",material.content).put("format",material.format)).also { it.checkError() }
+
+    private fun parse(material:Material):Source=parse(material,parseResult(material))
+    private fun parse(material: Material,result:JSONObject):Source {
         val nodes=result.list("Servers").map { n ->
             val params=n.optJSONObject("Parameters")
             val id=n.getString("ID")
             Server(n.getString("Name"),null,
-                protocol=n.getString("Protocol"),id=id,needsAuth=n.optBoolean("NeedsAuth"),parameters=params?.keys()?.asSequence()?.associateWith{params.getString(it)}.orEmpty())
+                protocol=n.getString("Protocol"),familyID=n.optString("Family"),transport=n.optString("Transport"),id=id,needsAuth=n.optBoolean("NeedsAuth"),parameters=params?.keys()?.asSequence()?.associateWith{params.getString(it)}.orEmpty())
         }
         if(nodes.isEmpty()) throw Problem("В источнике нет серверов.")
         val title=if(material.subscription.isNotBlank()) Uri.parse(material.subscription).host ?: "Подписка" else nodes.first().name
@@ -464,7 +502,12 @@ class Backend(private val app: Application) : Client {
             if(uri.scheme!="content")throw Problem("Выбери файл через системный диалог.")
             app.contentResolver.openInputStream(uri)?.use{Vault.readBounded(it)} ?: throw Problem("Файл недоступен.")
         }
-        val input=if(files.isEmpty())bytes.decodeToString().trim() else ""
+        val original=if(files.isEmpty())bytes.decodeToString().trim() else ""
+        val input=if(kind=="wireguard" && original.startsWith("vpn://")) {
+            val result=engine().call("parse",JSONObject().put("format","amnezia").put("raw",original))
+            result.checkError()
+            result.getString("Bundle")
+        } else original
         val openVPN=files.isNotEmpty() || kind=="openvpn" || kind.isEmpty() && (input.startsWith("PK") ||
             input.lineSequence().any { it.trim()=="client" || it.trim().startsWith("remote ") })
         if(openVPN) {
@@ -531,20 +574,23 @@ class Backend(private val app: Application) : Client {
     }
 
     override suspend fun saveSubscription(id:String?,name:String,url:String)=operation {
+        saveReviewedSubscription(id,name,url,null)
+    }
+    private fun saveReviewedSubscription(id:String?,name:String,url:String,reviewed:Material?):Reply {
         val title=name.trim()
         if(title.isEmpty() || title.length>80 || title.any { it.isISOControl() })
             throw Problem("Укажи название подписки до 80 символов.")
         val link=url.trim()
         if(id!=null && state.library.none {it.id==id && it.refreshable})throw Problem("Подписка не найдена.")
         if(id!=null && (link.isEmpty() || link==secrets.getValue(id).subscription)) {
-            return@operation store(state.copy(library=state.library.map { if(it.id==id) it.copy(name=title) else it }),secrets)
+            return store(state.copy(library=state.library.map { if(it.id==id) it.copy(name=title) else it }),secrets)
         }
         if(!link.startsWith("https://",true) || link.length>8192 || link.any { it.isWhitespace() } || '#' in link)
             throw Problem("Нужна корректная HTTPS-ссылка подписки.")
         if(state.library.any {it.id!=id && secrets[it.id]?.subscription==link})
             throw Problem("Такая подписка уже есть в источниках.")
         val key=id ?: "src-"+UUID.randomUUID()
-        refreshLibrary(setOf(key),title,link)
+        return refreshLibrary(setOf(key),title,link,reviewed)
     }
 
     override suspend fun refreshSource(id:String)=operation {
@@ -577,14 +623,20 @@ class Backend(private val app: Application) : Client {
         Reply(state)
     }
 
-    private fun refreshLibrary(selected:Set<String>,name:String?=null,link:String?=null):Reply {
+    private fun refreshLibrary(selected:Set<String>,name:String?=null,link:String?=null,reviewed:Material?=null):Reply {
         if(selected.isEmpty()) throw Problem("Обновление доступно для HTTPS-подписок.")
         val materials=secrets.toMutableMap()
         val updates=selected.associateWith { id->
-            val material=download(link ?: secrets.getValue(id).subscription)
+            val material=reviewed ?: download(link ?: secrets.getValue(id).subscription)
             materials[id]=material
-            parse(material).also {
-                if(it.family!="Подписки" && (link!=null || state.library.none {old->old.id==id && old.family==it.family}))
+            val parsed=parseResult(material)
+            parse(material,parsed).also {
+                if(reviewed==null && !parsed.optJSONObject("Import")?.list("Skipped").isNullOrEmpty()) {
+                    val fresh=it.servers.map { node->node.id }.toSet()
+                    if(state.library.find { old->old.id==id }?.servers?.any { n->n.id !in fresh }==true)
+                        throw Problem("Часть серверов исчезла, в ответе есть ошибки. Сохранена предыдущая версия. Проверь подписку вручную.")
+                }
+                if(it.servers.any { node->node.familyID=="cstp" } || it.family!="Подписки" && (link!=null || state.library.none {old->old.id==id && old.family==it.family}))
                     throw Problem("Ожидался список прокси-серверов.")
             }
         }
@@ -594,16 +646,10 @@ class Backend(private val app: Application) : Client {
             }
         val profiles=state.profiles.map { profile->
             if(profile.sources.none { it.libraryId in selected }) return@map profile
-            val archive=profile.archive.toMutableList()
+            val archive=profile.archive.filterNot { it.libraryId in selected }.toMutableList()
             val sources=profile.sources.map binding@{ s->
                 val latest=updates[s.libraryId] ?: return@binding s
-                val old=secrets.getValue(s.id)
                 val item=materials.getValue(s.libraryId)
-                if(item.content!=old.content && s.enabled){
-                    val key=UUID.randomUUID().toString()
-                    archive.add(0,s.copy(id=key,refreshable=false,filters=emptyList()))
-                    materials[key]=old.copy(subscription="")
-                }
                 materials[s.id]=item
                 val controls=(s.servers+profile.archive.filter { it.libraryId==s.libraryId }.flatMap { it.servers })
                     .asReversed().associateBy { it.id }
@@ -625,7 +671,7 @@ class Backend(private val app: Application) : Client {
         else execute(request)
     }
     override suspend fun login(request:Request,user:String,password:String)=operation {
-        if(state.profiles.any {it.id==request.profile && it.username!=user}){
+        if(state.profiles.any {it.id==request.profile && it.username!=user && it.sources.none{s->s.servers.any{n->n.familyID=="cstp"}}}){
             store(state.copy(profiles=state.profiles.map { if(it.id==request.profile) it.copy(username=user) else it }),secrets,prevalidated=true)
         }
         execute(request,JSONObject().put("user",user).put("password",password))

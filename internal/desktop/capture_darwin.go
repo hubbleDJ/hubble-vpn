@@ -165,6 +165,20 @@ type physical struct {
 	last    uplink
 }
 
+func (p *physical) LookupPeer(ctx context.Context, host string) ([]string, error) {
+	u := p.current.Load()
+	if u == nil && ctx.Value(manualDirectCheck{}) == true {
+		u = p.probeUplink()
+	}
+	if u == nil || !u.valid() {
+		return nil, core.ErrBinding
+	}
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, proto, _ string) (net.Conn, error) {
+		return u.dialer().DialContext(ctx, proto, net.JoinHostPort(u.DNS[0], "53"))
+	}}
+	return resolver.LookupHost(ctx, host)
+}
+
 func (p *physical) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	u := p.current.Load()
 	if u == nil && ctx.Value(manualDirectCheck{}) == true {

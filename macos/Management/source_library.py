@@ -229,15 +229,20 @@ def manage(store, state):
 
 
 def wireguard_profile(raw):
-    """Import the supported single-peer, IPv4 subset. Never echo config text."""
+    """Import the supported single-peer subset. Never echo config text."""
     import base64
     import ipaddress
     from h_vpn_store import custom_endpoint
     try:
+        if isinstance(raw,str) and raw.strip().startswith('vpn://') and len(raw)<=262144:
+            from h_vpn_store import _shared_parse
+            raw = (_shared_parse(raw.strip()) or {}).get('WireGuard')
         if not isinstance(raw, str) or len(raw) > 65536:
             raise ValueError
         sections = {'[Interface]': {'Address', 'PrivateKey', 'DNS', 'MTU'},
                     '[Peer]': {'Endpoint', 'PublicKey', 'AllowedIPs', 'PresharedKey', 'PersistentKeepalive'}}
+        extensions = {'Jc','Jmin','Jmax','S1','S2','S3','S4','H1','H2','H3','H4','I1','I2','I3','I4','I5'}
+        sections['[Interface]'].update(extensions)
         seen, fields, section = set(), {}, ''
         for line in raw.lstrip('\ufeff').splitlines():
             line = line.partition('#')[0].strip()
@@ -260,14 +265,23 @@ def wireguard_profile(raw):
         host, port = fields['Endpoint'].rsplit(':', 1)
         if host.startswith('[') and host.endswith(']'):
             host = str(ipaddress.IPv6Address(host[1:-1]))
-        addr = str(ipaddress.IPv4Interface(fields['Address']).ip)
-        endpoint = custom_endpoint(dict(host=host, port=int(port), ip=addr, dns=fields['DNS'],
+        addresses = [str(ipaddress.ip_interface(a.strip()).ip) for a in fields['Address'].split(',')]
+        dns = [str(ipaddress.ip_address(a.strip())) for a in fields['DNS'].split(',')]
+        addr = addresses[0]
+        endpoint = custom_endpoint(dict(host=host, port=int(port), ip=addr, dns=dns[0],
                                         key=fields['PublicKey']), 'wireguard')
-        allowed = list(dict.fromkeys(str(ipaddress.IPv4Network(c.strip(), strict=False))
+        allowed = list(dict.fromkeys(str(ipaddress.ip_network(c.strip(), strict=False))
                                     for c in fields['AllowedIPs'].split(',')))
         if not 1 <= len(allowed) <= 500:
             raise ValueError
         peer = dict(allowed=allowed, psk=fields.get('PresharedKey', ''))
+        if len(addresses)>1: peer['addresses']=addresses
+        if len(dns)>1: peer['dnsList']=dns
+        awg = {k.lower():fields[k] for k in extensions if k in fields}
+        if awg:
+            if not {'jc','jmin','jmax','s1','s2','h1','h2','h3','h4'} <= awg.keys():
+                raise ValueError
+            peer['awg'] = awg
         for field, attr, low, high in [('MTU','mtu',576,9000), ('PersistentKeepalive','keepalive',0,65535)]:
             if field in fields:
                 peer[attr] = int(fields[field])
@@ -275,7 +289,7 @@ def wireguard_profile(raw):
                     raise ValueError
         return dict(custom=endpoint, key=fields['PrivateKey'], peer=peer)
     except (ValueError, KeyError, TypeError):
-        raise HvpnError('Проверь WireGuard. Нужны один Peer, IPv4, DNS, ключи, Endpoint и AllowedIPs. Допускаются PresharedKey, MTU и PersistentKeepalive.') from None
+        raise HvpnError('Проверь WireGuard. Нужны один Peer, IP, DNS, ключи, Endpoint и AllowedIPs. Допускаются PresharedKey, MTU и PersistentKeepalive.') from None
 
 
 def wireguard_text(endpoint, seed, peer):
@@ -283,8 +297,10 @@ def wireguard_text(endpoint, seed, peer):
     host = endpoint['host']
     if ':' in host:
         host = '[' + host + ']'
-    lines = ['[Interface]', 'PrivateKey = ' + seed, 'Address = ' + endpoint['ip'] + '/32',
-             'DNS = ' + endpoint['dns']]
+    lines = ['[Interface]', 'PrivateKey = ' + seed, 'Address = ' + ', '.join(a+('/128' if ':' in a else '/32') for a in peer.get('addresses',[endpoint['ip']])),
+             'DNS = ' + ', '.join(peer.get('dnsList',[endpoint['dns']]))]
+    for k,v in peer.get('awg',{}).items():
+        lines.append(k.capitalize()+' = '+v)
     if 'mtu' in peer:
         lines.append('MTU = ' + str(peer['mtu']))
     lines.extend(['[Peer]', 'PublicKey = ' + endpoint['key'],
@@ -316,6 +332,8 @@ def create(store, data):
             if not isinstance(raw, str) or not raw.strip() or len(raw) > 2 * 1024 * 1024:
                 raise HvpnError('Вставь конфигурацию Xray или список ключей до 2 МБ.')
             rows = parse_private_nodes(raw.encode('utf-8'))
+            if hasattr(rows, 'check_revision'):
+                rows.check_revision(data)
             if not any(not n.get('unsupported') for n in rows.values()):
                 raise HvpnError('В конфигурации нет поддерживаемых серверов.')
         else:
@@ -367,6 +385,7 @@ def update_subscription(editor, data, refresh, fetch, parse):
             if item['kind'] != 'url':
                 raise HvpnError('Это не подписка по ссылке.')
         previous = item.get('url')
+        previous_revision = store.revision
         name = item.get('name') if refresh else label(data.get('name'), 80).strip()
         if not name:
             raise HvpnError('Укажи название подписки.')
@@ -383,18 +402,25 @@ def update_subscription(editor, data, refresh, fetch, parse):
         if previous != url and any(key != sid and v.get('url') == url for key, v in store.library.items()):
             raise HvpnError('Такая подписка уже есть в источниках.')
     try:
-        rows = parse(fetch(url))
+        content = fetch(url)
+        rows = parse(content)
+        if any(node.get("type")=="cstp" for node in rows.values()):
+            raise ValueError
+        if not any(not row.get('unsupported') for row in rows.values()):
+            raise ValueError
     except Exception:
         raise HvpnError('Не удалось загрузить подписку. Проверь ссылку и сеть. Изменения не сохранены.') from None
     with editor() as store:
         current = store.library.get(sid)
-        if ((current is None) != create or (current or {}).get('url') != previous
+        if (store.revision != previous_revision or (current is None) != create or (current or {}).get('url') != previous
                 or (current and not refresh and current['name'] != item['name'])):
             raise HvpnError('Источник изменился во время загрузки. Повтори действие.')
         if previous != url and any(key != sid and v.get('url') == url for key, v in store.library.items()):
             raise HvpnError('Такая подписка уже есть в источниках.')
         if len(set(store.nodes) | set(rows)) > 20000:
             raise HvpnError('Достигнут лимит сохранённых версий серверов.')
+        if hasattr(rows, 'check_revision'):
+            rows.check_revision(data, (x['id'] for x in item.get('config', {}).get('servers', [])))
         host = urlsplit(url).hostname
         targets = bindings(store, sid)
         if targets:

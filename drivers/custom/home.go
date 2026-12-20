@@ -68,7 +68,7 @@ func (b *peerBind) Send(bufs [][]byte, _ conn.Endpoint) error {
 
 type homeSession struct {
 	*netstack.Net
-	dev *device.Device
+	dev wgDevice
 }
 
 func (s *homeSession) Done() <-chan struct{} { return s.dev.Wait() }
@@ -119,23 +119,47 @@ func (p Profile) home(ctx context.Context, d core.Dialer, addr string) (core.Ses
 	if mtu == 0 {
 		mtu = 1280
 	}
-	tun, stack, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(p.IP)}, []netip.Addr{netip.MustParseAddr(p.DNS)}, mtu)
+	addresses, dns := p.Addresses, p.DNSList
+	if len(addresses) == 0 {
+		addresses = []netip.Addr{netip.MustParseAddr(p.IP)}
+	}
+	if len(dns) == 0 {
+		dns = []netip.Addr{netip.MustParseAddr(p.DNS)}
+	}
+	tun, stack, err := netstack.CreateNetTUN(addresses, dns, mtu)
 	if err != nil {
 		socket.Close()
 		return nil, core.ErrEngine
 	}
-	dev := device.NewDevice(tun, &peerBind{socket: socket, peer: remote}, device.NewLogger(device.LogLevelSilent, ""))
+	var dev wgDevice
+	bind := &peerBind{socket: socket, peer: remote}
+	awg, _, err := p.AWGConfig()
+	if err != nil {
+		tun.Close()
+		socket.Close()
+		return nil, err
+	}
+	if awg != "" {
+		dev = awgClient(tun, bind)
+	} else {
+		dev = device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
+	}
 	s := &homeSession{Net: stack, dev: dev}
 	pub, _ := base64.StdEncoding.DecodeString(p.Key)
 	// Imported peer restrictions still apply after the core selects this route.
 	var settings strings.Builder
+	settings.WriteString(awg)
 	keepalive := 25
 	if p.Keepalive != nil {
 		keepalive = *p.Keepalive
 	}
 	fmt.Fprintf(&settings, "private_key=%x\npublic_key=%x\nendpoint=%s\npersistent_keepalive_interval=%d\n", p.Seed, pub, remote, keepalive)
 	if len(p.AllowedIPs) == 0 {
-		settings.WriteString("allowed_ip=0.0.0.0/0\n")
+		if addresses[0].Is4() {
+			settings.WriteString("allowed_ip=0.0.0.0/0\n")
+		} else {
+			settings.WriteString("allowed_ip=::/0\n")
+		}
 	}
 	for _, prefix := range p.AllowedIPs {
 		fmt.Fprintf(&settings, "allowed_ip=%s\n", prefix.Masked())

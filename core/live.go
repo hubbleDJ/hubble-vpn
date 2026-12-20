@@ -41,7 +41,9 @@ func (c *Core) Apply(cfg Config, drivers map[string]Driver) error {
 		}
 		if p.pending != nil && !slices.Equal(p.nodes, spec.nodes) {
 			for _, n := range p.nodes {
-				if !n.Disabled && !slices.ContainsFunc(spec.nodes, func(s Node) bool { return n.ID == s.ID && !s.Disabled }) {
+				if !n.Disabled && !slices.ContainsFunc(spec.nodes, func(s Node) bool {
+					return n.ID == s.ID && n.Group == s.Group && n.Protocol == s.Protocol && n.Family == s.Family && !s.Disabled
+				}) {
 					p.pending.cancel()
 					p.pending = nil
 					break

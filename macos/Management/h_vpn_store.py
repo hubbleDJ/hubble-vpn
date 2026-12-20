@@ -261,10 +261,10 @@ def custom_endpoint(value, kind):
             raise HvpnError('Вставь публичный ключ WireGuard с роутера')
         for field in ('ip', 'dns'):
             try:
-                addr = ipaddress.IPv4Address(str(data.get(field, '')))
+                addr = ipaddress.ip_address(str(data.get(field, '')))
                 if addr.is_unspecified or addr.is_multicast or addr.is_loopback: raise ValueError()
             except ValueError:
-                raise HvpnError('Проверь внутренний IPv4 клиента и DNS роутера') from None
+                raise HvpnError('Проверь внутренний IP клиента и DNS роутера') from None
             out[field] = str(addr)
     return out
 
@@ -313,6 +313,11 @@ def validate_state(raw):
                    'username': login_name(p.get('username', '')) if kind == 'openvpn' else '',
                    'authMode': 'otp' if p.get('authMode') == 'otp' else 'password', 'configs': [], 'archive': [],
                    'accessChecks': []}
+        policy = p.get('protocolPolicy', '')
+        if policy and kind == 'subscription':
+            if not isinstance(policy, str) or len(policy)>512 or not re.fullmatch(r'(auto|only:[a-z0-9]+|priority:[a-z0-9]+(?:[,;][a-z0-9]+)*)', policy):
+                raise HvpnError('Проверь список протоколов.')
+            profile['protocolPolicy'] = policy
         if kind in ('ssh', 'wireguard'):
             profile['custom'] = custom_endpoint(p.get('custom'), kind)
         if p.get('customSourceId') and kind in library.CUSTOM:
@@ -374,8 +379,33 @@ def validate_state(raw):
     return result
 
 
+def _shared_parse(content):
+    # The path is supplied by the daemon, never by a source or a UI field.
+    import subprocess
+    parser = os.environ.get('HVPN_PARSER')
+    if not parser:
+        return None
+    try:
+        ans = subprocess.run([parser, 'parse-source'], input=content.encode(), capture_output=True, timeout=20, check=True)
+        return json.loads(ans.stdout)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        raise HvpnError('Формат источника или параметры сервера не поддерживаются.') from None
+
+
+def _shared_node(row):
+    ident = 'server_' + row['ID']
+    return dict(id=ident, legacy_id=ident, type=row['Family'], name=row['Name'],
+                outbound=row['Outbound'], additional_outbounds=row.get('Extra') or [],
+                compatibility_parameters=row.get('Parameters') or {})
+
+
 def _xray_node(entry, meta):
     outbound = {key: copy.deepcopy(entry[key]) for key in ('protocol', 'settings', 'streamSettings', 'mux') if key in entry}
+    if outbound.get('protocol') in REMOTE_FAMILIES:
+        if set(entry) - {'protocol','settings','tag'}:
+            raise HvpnError('Недопустимые параметры прокси.')
+        _validate_endpoint(outbound)
+        return {**meta, 'outbound': outbound, 'additional_outbounds': []}
     if outbound.get('protocol') not in {'vless', 'vmess', 'trojan', 'shadowsocks', 'hysteria'}:
         return {**meta, 'unsupported': True, 'unsupported_reason': 'unsupported_protocol'}
     if entry.get('proxySettings') or entry.get('sendThrough'):
@@ -396,7 +426,19 @@ def _xray_node(entry, meta):
     return {**meta, 'outbound': outbound, 'additional_outbounds': []}
 
 
+REMOTE_FAMILIES = {'cstp','naive','trusttunnel','tuic4','hy1','tuic5', 'anytls', 'socks5', 'http', 'https'}
+
+
 def _validate_endpoint(outbound):
+    if outbound.get('protocol') in REMOTE_FAMILIES:
+        # The private importer and Go driver both validate the complete endpoint.
+        # Avoid spawning a new service process per node on catalogue reads.
+        remote = mapping(outbound.get('settings'))
+        if (set(remote) - {'address','port','sni','alpn','user','password','upMbps','downMbps'}
+                or not isinstance(remote.get('address'),str) or not remote['address']
+                or type(remote.get('port')) is not int or not 1 <= remote['port'] <= 65535):
+            raise HvpnError('Не удалось проверить параметры прокси.')
+        return
     settings = mapping(outbound.get('settings'))
     protocol = outbound.get('protocol')
     endpoints = settings.get('vnext') if protocol in {'vless', 'vmess'} else settings.get('servers')
@@ -588,6 +630,25 @@ def _uri_node(uri):
     return node
 
 
+class ParsedNodes(dict):
+    report = None
+
+    def preview(self):
+        import hashlib
+        # Only a revision and the fixed, non-sensitive report cross the bridge.
+        fingerprint = hashlib.sha256(json.dumps([sorted(self), self.report], sort_keys=True).encode()).hexdigest()
+        return dict(report=self.report, fingerprint=fingerprint, available=len(self))
+
+    def check_revision(self, data, previous=()):
+        if not self.report:
+            return
+        reviewed = data.get('fingerprint')
+        if reviewed and reviewed != self.preview()['fingerprint']:
+            raise HvpnError('Список серверов изменился. Проверь источник ещё раз.')
+        if not reviewed and self.report.get('Skipped') and set(previous).difference(self):
+            raise HvpnError('В ответе есть ошибки и исчезли серверы. Сохранена предыдущая версия. Проверь подписку вручную.')
+
+
 def parse_private_nodes(body):
     try:
         if not isinstance(body, bytes) or len(body) > 2 * 1024 * 1024: raise ValueError
@@ -595,6 +656,16 @@ def parse_private_nodes(body):
             with gzip.GzipFile(fileobj=io.BytesIO(body)) as z: body = z.read(2 * 1024 * 1024 + 1)
             if len(body) > 2 * 1024 * 1024: raise ValueError
         content = body.decode('utf-8-sig').strip()
+        if os.environ.get('HVPN_PARSER') and (content.startswith('proxies:') or '\nproxies:' in content or '://' in content or content.startswith(('[','{')) or ':' not in content):
+            normalized = _shared_parse(content)
+            if not normalized or not normalized.get('Items'):
+                raise ValueError
+            items = ParsedNodes()
+            items.report = normalized["Report"]
+            for row in normalized['Items']:
+                node = _shared_node(row)
+                items[node['id']] = node
+            return items
         if not content.startswith(('{', '[')) and '://' not in content: content = _decode_base64(content).strip()
         nodes = []
         if content.startswith(('{', '[')):
@@ -1200,6 +1271,17 @@ class HvpnStore:
         migrated = {n['previous_unsupported_id']: sid for sid, n in incoming.items()
                     if n.get('outbound') and not n.get('unsupported')
                     and self.nodes.get(n.get('previous_unsupported_id'), {}).get('unsupported')}
+        from transfer import server_signature
+        by_signature = {}
+        for sid, incoming_node in incoming.items():
+            key = server_signature(incoming_node)
+            if key:
+                by_signature[key] = sid if key not in by_signature else None
+        for old in c['servers']:
+            sid = old['id']
+            match = by_signature.get(server_signature(self.nodes.get(sid)))
+            if sid not in incoming and match:
+                migrated[sid] = match
         def rekey(rows):
             result = {}
             for original in rows:
@@ -1220,7 +1302,9 @@ class HvpnStore:
         archive = {s['id']: s for s in p['archive']}
         elsewhere = {s['id'] for other in p['configs'] if other['id'] != cid for s in other['servers']}
         for sid, s in old.items():
-            if sid not in incoming and sid not in elsewhere:
+            if c.get('kind')=='url' and sid not in incoming:
+                archive.pop(sid,None)
+            if sid not in incoming and sid not in elsewhere and c.get('kind') != 'url':
                 archive[sid] = {**s, 'sourceId': c.get('sourceId',''), 'sourceNames': list(dict.fromkeys(s.get('sourceNames', []) + [c['name']]))}
         current = []
         for sid, n in incoming.items():

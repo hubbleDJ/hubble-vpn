@@ -54,7 +54,8 @@ func serve(c net.Conn) {
 }
 
 func main() {
-	if len(os.Args) != 2 {
+	mixed := len(os.Args) == 3 && os.Args[2] == "--mixed"
+	if len(os.Args) != 2 && !mixed {
 		panic("expected a new private temporary file path")
 	}
 	local, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -105,6 +106,12 @@ func main() {
 	defer os.Remove(os.Args[1])
 	_, err = fmt.Fprintf(f, "vless://%s@10.0.2.2:%d?type=tcp&encryption=none#VLESS Lab\n", id, port)
 	check(err)
+	if mixed {
+		// Trojan uses the same socket. TUIC uses a reserved name. Only VLESS can
+		// produce the fixture's egress marker. Do not log the source.
+		_, err = fmt.Fprintf(f, "trojan://%s@10.0.2.2:%d#B\ntuic://%s:%s@fixture.invalid:%d#C\nunknown://ignored\n", rand.Text(), port, id, rand.Text(), port)
+		check(err)
+	}
 	check(f.Close())
 	fmt.Println("VLESS fixture ready")
 	wait := make(chan os.Signal, 1)

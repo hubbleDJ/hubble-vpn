@@ -1,4 +1,5 @@
 """Check the two disposable profiles described in README on a dedicated phone AVD."""
+import argparse
 import subprocess
 import time
 from pathlib import Path
@@ -48,10 +49,13 @@ def main():
     ui.shell("am", "start", "-W", "-n", "dev.hvpn/dev.hvpn.MainActivity")
     ui.find("Маршрутизация выключена")
     ui.find("Подключить Lab")
-    ui.find("Подключить Xray")
+    options = argparse.ArgumentParser()
+    options.add_argument("--mixed", action="store_true", help="Use Mixed with the VLESS-only policy instead of Xray")
+    name = "Mixed" if options.parse_args().mixed else "Xray"
+    ui.find("Подключить " + name)
     expect("10.0.2.2", "direct")
     exercise("Lab", "tunnel")
-    exercise("Xray", "vless")
+    exercise(name, "vless")
 
 
 if __name__ == "__main__":

@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.*
     var rename by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
     var access by remember {mutableStateOf(false)}
+    var protocols by remember(p.id){mutableStateOf(false)}
+    if(protocols) ProtocolDialog(p){protocols=false}
     var archive by remember {mutableStateOf(false)}
     var details by remember(p.id) {mutableStateOf(false)}
     if(details)ProfileDetails(p){details=false}
@@ -88,6 +90,7 @@ import androidx.compose.ui.unit.*
                 T("Одноразовый код",14,mod=Modifier.weight(1f))
                 Toggle(p.otp,"одноразовый код"){vm.updateProfile(p.copy(otp=!p.otp))}
             }
+            if(p.hasSelection && !vm.client.demo) Btn("Протоколы",R.drawable.i_layers,Modifier.fillMaxWidth()){settings=false;protocols=true}
             if(vm.client.demo || p.archive.isNotEmpty()) Btn("Архив",R.drawable.i_archive,Modifier.fillMaxWidth()){settings=false;archive=true}
             Btn("Проверка доступа",R.drawable.i_activity,Modifier.fillMaxWidth()){settings=false;vm.result=null;access=true}
             if(!vm.client.demo && !p.direct) Btn("Удалить профиль",mod=Modifier.fillMaxWidth(),enabled=!p.connected && !p.failed){settings=false;removing=true}

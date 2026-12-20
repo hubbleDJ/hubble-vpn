@@ -6,6 +6,10 @@ import zipfile
 
 root = Path(__file__).resolve().parents[1]
 resources = Path(sys.argv[1])
+licenses = resources / "Licenses"
+licenses.mkdir(exist_ok=True)
+for name in ("amneziawg-go.txt", "blake3.txt", "btree.txt", "cpuid.txt", "golang-x.txt", "quic-go.txt", "yaml.txt"):
+    (licenses / name).write_bytes((root.parent / "android/app/src/live/assets/licenses" / name).read_bytes())
 web = resources / "Web"
 web.mkdir(exist_ok=True)
 for name in ("index.html", "styles.css"):
@@ -13,6 +17,7 @@ for name in ("index.html", "styles.css"):
 # WebKit does not load ES modules from file: on all supported macOS versions.
 app = (root / "Web/app.js").read_text()
 app = app.replace('/* embedded service catalog */ null', (root.parent / "internal/sitecheck/services.json").read_text())
+app = app.replace('/* embedded protocols */ []', (root / "Web/protocols.json").read_text())
 def module(match):
     names, src = match.groups()
     body = (root / "Web" / src).read_text()

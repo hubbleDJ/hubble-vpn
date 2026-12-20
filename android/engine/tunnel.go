@@ -71,6 +71,11 @@ func (u *uplink) resolver(ctx context.Context, network, _ string) (net.Conn, err
 	}
 	return nil, core.ErrNoDirect
 }
+func (u *uplink) LookupPeer(ctx context.Context, host string) ([]string, error) {
+	resolver := &net.Resolver{PreferGo: true, Dial: u.resolver}
+	return resolver.LookupHost(ctx, host)
+}
+
 func (u *uplink) query(ctx context.Context, network string, q []byte) ([]byte, error) {
 	for _, address := range u.servers.Load().([]string) {
 		c, e := u.DialContext(ctx, network, address)

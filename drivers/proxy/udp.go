@@ -1,9 +1,12 @@
 package proxy
 
 import (
+	"context"
 	"encoding/binary"
+	"hvpn/core"
 	"io"
 	"net"
+	"strconv"
 	"sync"
 )
 
@@ -79,4 +82,39 @@ func (a *association) Read(b []byte) (int, error) {
 		return 0, errHandshake
 	}
 	return copy(b, raw[offset:n]), nil
+}
+
+// Only a relay on the already connected public peer may receive datagrams.
+func remoteUDP(ctx context.Context, c net.Conn, req []byte, d core.Dialer) (net.Conn, error) {
+	if _, err := c.Write([]byte{5, 3, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return nil, errHandshake
+	}
+	var h [4]byte
+	if _, e := io.ReadFull(c, h[:]); e != nil || h[0] != 5 || h[1] != 0 || h[2] != 0 {
+		return nil, errHandshake
+	}
+	size := 4
+	if h[3] == 4 {
+		size = 16
+	} else if h[3] != 1 {
+		return nil, errHandshake
+	}
+	reply := make([]byte, size+2)
+	if _, e := io.ReadFull(c, reply); e != nil {
+		return nil, errHandshake
+	}
+	host, _, _ := net.SplitHostPort(c.RemoteAddr().String())
+	ip := net.IP(reply[:size])
+	port := binary.BigEndian.Uint16(reply[size:])
+	if !ip.IsUnspecified() && !ip.Equal(net.ParseIP(host)) || port == 0 {
+		return nil, errHandshake
+	}
+	sock, err := d.DialContext(ctx, "udp", net.JoinHostPort(host, strconv.Itoa(int(port))))
+	if err != nil {
+		return nil, errHandshake
+	}
+	clear(req[:3])
+	a := &association{Conn: sock, control: c, header: req}
+	go func() { _, _ = io.Copy(io.Discard, c); _ = a.Close() }()
+	return a, nil
 }

@@ -7,12 +7,14 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xnet "github.com/xtls/xray-core/common/net"
 	xcore "github.com/xtls/xray-core/core"
 	"hvpn/core"
 	"hvpn/drivers/custom"
+	"hvpn/drivers/proxy"
 )
 
 type driver struct {
@@ -33,7 +35,7 @@ type timed struct {
 func (s *timed) OpeningLatency() time.Duration { return s.latency }
 
 func (d *driver) Probe(ctx context.Context, t core.Target) (time.Duration, error) {
-	if d.nodes[t.Node.ID].home != nil || d.nodes[t.Node.ID].vpn != nil {
+	if d.nodes[t.Node.ID].Family == "cstp" || d.nodes[t.Node.ID].home != nil || d.nodes[t.Node.ID].vpn != nil {
 		return 0, core.ErrUnmeasured
 	}
 	session, err := d.Open(ctx, t)
@@ -69,6 +71,32 @@ func (d *driver) Open(ctx context.Context, t core.Target) (core.Session, error) 
 			return s, nil
 		}
 		return &timed{s, time.Since(start)}, nil
+	}
+	if remote, ok := proxy.Decode(item.outbound); ok {
+		if len(item.extra) > 0 {
+			return nil, core.ErrConfig
+		}
+		if remote.Protocol == "cstp" {
+			once, ok := ctx.Value(gatewayLogin{}).(*atomic.Pointer[login])
+			if !ok {
+				return nil, core.ErrAuth
+			}
+			input := once.Swap(nil)
+			if input == nil {
+				return nil, core.ErrAuth
+			}
+			return proxy.OpenCSTP(ctx, remote, d.direct, nil, input.User, input.Password)
+		}
+		s, err := proxy.NewRemote(remote, d.direct, nil)
+		if err != nil {
+			return nil, err
+		}
+		elapsed, err := d.verify(ctx, s)
+		if err != nil {
+			s.Close()
+			return nil, err
+		}
+		return &timed{s, elapsed}, nil
 	}
 	base := context.Background()
 	forceIP := d.mode == "ipv4" || d.mode == "ipv6"

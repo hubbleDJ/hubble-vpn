@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -18,6 +19,7 @@ import (
 	"hvpn/catalog"
 	"hvpn/core"
 	"hvpn/drivers/custom"
+	"hvpn/internal/links"
 	"hvpn/internal/packet"
 	"hvpn/internal/sitecheck"
 )
@@ -27,10 +29,11 @@ type ruleSet struct {
 	Via, Ignore, Block []string
 }
 type configuredProfile struct {
-	ID, Route string
-	Checks    []string
-	All       bool
-	Sources   []struct {
+	ProtocolPolicy string
+	ID, Route      string
+	Checks         []string
+	All            bool
+	Sources        []struct {
 		Raw, Format string
 		Archive     bool
 		Enabled     bool
@@ -41,6 +44,8 @@ type configuredProfile struct {
 		}
 	}
 }
+type gatewayLogin struct{}
+
 type login struct{ User, Password string }
 type settings struct {
 	IPMode                                                                          string
@@ -66,6 +71,7 @@ type request struct {
 }
 type pushKey struct{}
 type response struct {
+	Import          *links.Report      `json:",omitempty"`
 	Services        *sitecheck.Catalog `json:",omitempty"`
 	Ticket          *sitecheck.Ticket  `json:",omitempty"`
 	Collected       bool               `json:",omitempty"`
@@ -209,7 +215,7 @@ func (e *engine) apply(input config) error {
 		if !validChecks(p.Checks) {
 			return core.ErrConfig
 		}
-		spec := core.Profile{ID: p.ID}
+		spec := core.Profile{ID: p.ID, ProtocolPolicy: p.ProtocolPolicy}
 		if p.Route != "" {
 			list, ok := sets[p.Route]
 			if !ok {
@@ -260,7 +266,7 @@ func (e *engine) apply(input config) error {
 				if !pref.Enabled {
 					disabled[entry.ID] = true
 				}
-				node := core.Node{ID: entry.ID, Protocol: entry.Protocol, SharedProbe: entry.vpn == nil && entry.home == nil, Priority: pref.Priority, Archive: s.Archive, Disabled: !s.Enabled || !pref.Enabled}
+				node := core.Node{ID: entry.ID, Family: entry.Family, Transport: entry.Transport, Protocol: entry.Protocol, SharedProbe: entry.vpn == nil && entry.home == nil && !entry.NeedsAuth, Priority: pref.Priority, Archive: s.Archive, Disabled: !s.Enabled || !pref.Enabled}
 				if pos, ok := positions[entry.ID]; ok {
 					prev := spec.Nodes[pos]
 					if !node.Disabled && (prev.Disabled || node.Priority > prev.Priority) {
@@ -294,7 +300,7 @@ func (e *engine) apply(input config) error {
 				spec.Rules = []core.Rule{{Action: core.Via, Match: core.All}}
 			}
 		}
-		cfg.Profiles = append(cfg.Profiles, spec)
+		cfg.Profiles = append(cfg.Profiles, core.ApplyPolicy(spec))
 	}
 	drivers := map[string]core.Driver{}
 	for _, n := range d.nodes {
@@ -455,6 +461,9 @@ func (e *engine) execute(r request, out *response) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
 	defer cancel()
 	if e.transport != nil && r.Login != nil {
+		single := new(atomic.Pointer[login])
+		single.Store(r.Login)
+		ctx = context.WithValue(ctx, gatewayLogin{}, single)
 		e.transport.login = r.Login
 		defer func() { e.transport.login = nil }()
 	}
@@ -495,13 +504,29 @@ func (e *engine) execute(r request, out *response) error {
 	case "parse":
 		var nodes []descriptor
 		var err error
+		if r.Format == "amnezia" {
+			cfg, e := links.WireGuardLink(r.Raw)
+			if e != nil {
+				return errors.New("Нужна ссылка Amnezia с одной полной конфигурацией WireGuard или AmneziaWG.")
+			}
+			if _, e = wireguard(cfg); e != nil {
+				return e
+			}
+			out.Bundle = cfg
+			return nil
+		}
 		if r.Format == "file" {
 			nodes, err = readVPNFile(r.File)
 			if err == nil {
 				out.Bundle = bundleRaw(nodes[0].vpn)
 			}
 		} else {
-			nodes, err = localSource(r.Format, r.Raw)
+			if r.Format == "" {
+				out.Import = &links.Report{}
+				nodes, err = parseReport(r.Raw, out.Import)
+			} else {
+				nodes, err = localSource(r.Format, r.Raw)
+			}
 		}
 		if err == nil {
 			out.Servers = nodes
@@ -607,6 +632,8 @@ func (e *engine) run(r request) (out response) {
 			if r.Op == "connect" || r.Op == "reconnect" || r.Op == "attach" {
 				out.Error = "Ни один сервер не прошёл проверку всех сайтов профиля."
 			}
+		case core.ErrPolicy:
+			out.Error = "Нет доступных серверов среди разрешённых протоколов. Проверь настройки профиля."
 		case core.ErrNoServers, core.ErrOpen:
 			out.Error = "Нет доступных серверов. Проверь сеть, ключ и настройки сервера."
 		case core.ErrBinding:

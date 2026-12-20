@@ -192,7 +192,7 @@ private val kinds=listOf(
     Triple("hysteria2","Hysteria2",R.drawable.i_server),
     Triple("openvpn","OpenVPN",R.drawable.i_shield),
     Triple("wireguard","WireGuard",R.drawable.i_waypoints),
-    Triple("static","Xray · JSON или ключи",R.drawable.i_layers),
+    Triple("static","Серверы · ключи, JSON, YAML",R.drawable.i_layers),
     Triple("ssh","SSH-туннель",R.drawable.i_server),
     Triple("bypass","Прямой маршрут",R.drawable.i_globe)
 )
@@ -227,6 +227,7 @@ private val kinds=listOf(
     val links=kind=="vless" || kind=="hysteria2"
     var skipInvalid by remember { mutableStateOf(false) }
     var file by remember { mutableStateOf<android.net.Uri?>(null) }
+    var review by remember(raw,file) { mutableStateOf<SourcePreview?>(null) }
     var attachments by remember { mutableStateOf(emptyList<android.net.Uri>()) }
     val bundlePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { choices->
         if(choices.isNotEmpty()) {
@@ -243,36 +244,46 @@ private val kinds=listOf(
                 HubbleField(name,{name=it.take(80)},singleLine=true,modifier=Modifier.fillMaxWidth(),
                     label={T("Название",13,Secondary)})
                 if(replacing!=null) T("Изменения затронут все связанные профили. Фильтры и подписи сохранятся.",14,Secondary)
-                if(links || kind=="static"){
+                if(links || kind=="static" || kind=="wireguard"){
                     HubbleField(raw,{raw=it;file=null;skipInvalid=false},minLines=if(links)3 else 1,maxLines=5,
                         modifier=Modifier.fillMaxWidth().semantics { password() },keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),
                         visualTransformation=if(links)MaskedLinks else PasswordVisualTransformation(),
                         label={T(when(kind) {
+                            "wireguard"->"Файл .conf или ссылка vpn://"
                             "vless"->"vless://…"
                             "hysteria2"->"hy2://… или hysteria2://…"
-                            else->"JSON или список ключей"
+                            else->"Ссылки, JSON или YAML"
                         },13,Secondary)})
                     if(links)ServerKeySummary(raw,skipInvalid){skipInvalid=it}
+                    if((kind=="static" || kind=="wireguard") && ready) SourceQR(false){ raw=it; file=null; review=null }
                 }
                 if(!links){
                     T(when(kind){
                         "openvpn"->"Выбери .ovpn вместе с сертификатами и ключами или ZIP с полным комплектом."
-                        "wireguard"->"Файл .conf с одним пиром, IPv4, DNS и AllowedIPs."
-                        else->"Подойдут также файлы JSON и TXT с серверами Xray."
+                        "wireguard"->"WireGuard или AmneziaWG · один Peer, IPv4/IPv6, DNS и AllowedIPs."
+                        else->"По одной ссылке на строку, включая TUIC v5, AnyTLS, SOCKS5 и HTTP(S) с портом. Здесь HTTPS означает прокси. Для подписки выбери «Подписка». Для Cisco укажи anyconnect:// и адрес шлюза отдельно. Нужен ручной вход."
                     }+" До 2 МБ.",13,Secondary)
                     Btn(if(file==null)"Выбрать файл" else if(attachments.isNotEmpty()) "Файлов · ${attachments.size}" else "Файл выбран · заменить",R.drawable.i_plus,Modifier.fillMaxWidth(),enabled=ready){
                         if(kind=="openvpn")bundlePicker.launch(arrayOf("*/*")) else picker.launch(arrayOf("*/*"))
                     }
                 }
+                review?.let { T(it.summary,14,Secondary) }
                 if(kind=="wireguard")Btn("Настроить вручную",R.drawable.i_server,Modifier.fillMaxWidth(),enabled=ready,click=manual)
             }
-        },confirmButton={Btn(if(!ready)"Сохранение…" else if(replacing!=null)"Заменить" else "Добавить",primary=true,
+        },confirmButton={Btn(if(!ready)"Сохранение…" else if(kind=="static" && !vm.client.demo && review==null)"Проверить" else if(review!=null)"Добавить совместимые" else if(replacing!=null)"Заменить" else "Добавить",primary=true,
             enabled=ready && name.isNotBlank() && (raw.isNotBlank() || file!=null)){
             val uri=file
             val text=raw
             val title=name
             val skip=skipInvalid
-            if(replacing!=null)vm.importCatalog({vm.client.add(null,text,uri,title,kind,replacing.id,attachments)},dismiss)
+            val confirmed=review
+            if(kind=="static" && !vm.client.demo && confirmed==null){
+                var result:SourcePreview?=null
+                vm.importCatalog({vm.client.preview(text,uri,false,replacing?.id){result=it}}) { if(raw==text && file==uri)review=result }
+            }else if(confirmed!=null) {
+                if(replacing==null)vm.createLibrarySource(dismiss){confirmed.save(title)}
+                else vm.importCatalog({confirmed.save(title)},dismiss)
+            }else if(replacing!=null)vm.importCatalog({vm.client.add(null,text,uri,title,kind,replacing.id,attachments)},dismiss)
             else vm.createLibrarySource(dismiss){vm.client.add(null,text,uri,title,kind,files=attachments,skipInvalid=skip)}
         }},dismissButton={Btn("Назад",enabled=ready,click=back)})
 }
@@ -281,6 +292,7 @@ private val kinds=listOf(
     val vm=Model.current
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
     var url by remember { mutableStateOf("") }
+    var review by remember(url) { mutableStateOf<SourcePreview?>(null) }
     HubbleDialog(onDismissRequest=dismiss,securePolicy=SecureFlagPolicy.SecureOn,
         title={T(if(source==null)"Добавить подписку" else "Изменить подписку",19)},
         text={
@@ -293,13 +305,22 @@ private val kinds=listOf(
                     visualTransformation=PasswordVisualTransformation(),
                     label={T(if(source==null)"HTTPS-ссылка" else "Новая HTTPS-ссылка",13,Secondary)})
                 V(12)
-                T(if(source==null)"Список серверов загрузится при добавлении."
+                if(vm.request==null) SourceQR(true){ url=it;review=null }
+                T(review?.summary ?: if(source==null)"Проверь список серверов перед добавлением."
                     else "Оставь ссылку пустой, чтобы сохранить текущую. Новая ссылка обновит серверы во всех связанных профилях.",13,Secondary)
             }
         },
-        confirmButton={Btn(if(source==null)"Добавить" else "Сохранить",primary=true,
+        confirmButton={Btn(if(review!=null)"Добавить совместимые" else if(url.isNotBlank())"Проверить" else "Сохранить",primary=true,
             enabled=vm.request==null && name.isNotBlank() && (source!=null || url.isNotBlank())){
-            vm.saveSubscription(source?.id,name,url,dismiss)
+            val link=url
+            val confirmed=review
+            val title=name
+            if(link.isBlank() || vm.client.demo)vm.saveSubscription(source?.id,title,link,dismiss)
+            else if(confirmed==null){
+                var result:SourcePreview?=null
+                vm.importCatalog({vm.client.preview(link,null,true,source?.id){result=it}}){if(url==link)review=result}
+            }else if(source==null)vm.createLibrarySource(dismiss){confirmed.save(title)}
+            else vm.importCatalog({confirmed.save(title)},dismiss)
         }},dismissButton={Btn("Отмена",click=dismiss)})
 }
 

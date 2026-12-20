@@ -88,7 +88,12 @@ func (c *Catalog) Drivers(rt Runtime, mode string) map[string]core.Driver {
 			return rt.Credentials(ctx, t, hint.Username, hint.Mode)
 		}
 	}
-	xr := xray.Driver{Binary: rt.XrayBinary, IPMode: mode, CheckAddress: rt.CheckAddress, Network: rt.XrayNetwork,
+	xr := xray.Driver{Credentials: func(ctx context.Context, t core.Target) (string, string, error) {
+		if rt.Credentials == nil {
+			return "", "", core.ErrAuth
+		}
+		return rt.Credentials(ctx, t, "", "password")
+	}, Uplink: rt.Direct, Binary: rt.XrayBinary, IPMode: mode, CheckAddress: rt.CheckAddress, Network: rt.XrayNetwork,
 		Lookup: func(t core.Target) (xray.Outbounds, error) {
 			out, ok := c.data.Xray[t.Node.ID]
 			if !ok {
@@ -107,7 +112,7 @@ func (c *Catalog) Drivers(rt Runtime, mode string) map[string]core.Driver {
 // SourceDriver never publishes library servers as routing candidates.
 // xray.Driver validates the selected outbounds before starting the process.
 func (c *Catalog) SourceDriver(rt Runtime, mode string) core.Driver {
-	return xray.Driver{Binary: rt.XrayBinary, IPMode: mode, CheckAddress: rt.CheckAddress, Network: rt.XrayNetwork,
+	return xray.Driver{Uplink: rt.Direct, Binary: rt.XrayBinary, IPMode: mode, CheckAddress: rt.CheckAddress, Network: rt.XrayNetwork,
 		Lookup: func(t core.Target) (xray.Outbounds, error) {
 			out, ok := c.data.sourceNodes[t.Node.ID]
 			if !ok {

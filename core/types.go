@@ -56,16 +56,20 @@ type Config struct {
 }
 
 type Profile struct {
-	ID          string
-	AutoConnect bool
-	Rules       []Rule
-	Nodes       []Node
+	ProtocolPolicy string `json:"protocolPolicy,omitempty"`
+	ID             string
+	AutoConnect    bool
+	Rules          []Rule
+	Nodes          []Node
 }
 
 // Node describes one candidate. ID is unique within a profile. Drivers can
 // resolve sensitive material from their own store using ProfileID and Node.ID.
 // Address, if used, is a public endpoint, never a subscription or credential.
 type Node struct {
+	Family, Transport     string
+	Group                 int
+	Excluded              bool
 	ID, Protocol, Address string
 	Priority              int
 	Disabled, Archive     bool

@@ -77,7 +77,7 @@ def buildCore = tasks.register('buildHvpnCore', Exec) {
     def outFile = nativeOutput.get().file('arm64-v8a/libhvpn.so').asFile
     inputs.files(fileTree(rootProject.file('engine')) { include '*.go','go.mod','go.sum' })
     inputs.files(fileTree(rootProject.file('..')) {
-        include 'core/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
+        include 'core/*.go', 'internal/links/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
                 'catalog/*.go','release/channel.go','release/channel.properties','go.mod','go.sum'
     })
     outputs.file(outFile)

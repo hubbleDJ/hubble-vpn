@@ -291,7 +291,7 @@ func (m *monitor) watch(ctx context.Context, c *core.Core, d *driver, p core.Pro
 		if err != nil {
 			return
 		}
-		if retryable && st.State == core.Failed && st.LastError != core.ErrAuth.Error() {
+		if retryable && st.State == core.Failed && st.LastError != core.ErrAuth.Error() && st.LastError != core.ErrPolicy.Error() {
 			if !time.Now().Before(retryAt) {
 				m.setRetry(p.ID, time.Time{})
 				err := m.retrySubscription(ctx, c, p.ID, sites)

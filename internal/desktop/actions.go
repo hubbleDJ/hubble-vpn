@@ -138,7 +138,7 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 	case "ping-source":
 		return b.pingSource(ctx, d.ConfigID, d.ServerID)
 	case "save-source", "refresh-source":
-		pub, msg := b.manage(ctx, d.Action, object{"configId": d.ConfigID, "create": d.Create, "name": d.Name, "url": d.URL})
+		pub, msg := b.manage(ctx, d.Action, object{"configId": d.ConfigID, "create": d.Create, "name": d.Name, "url": d.URL, "fingerprint": d.Fingerprint})
 		if msg != "" {
 			return nil, msg
 		}

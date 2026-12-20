@@ -147,7 +147,7 @@ func mobileServer(row object, node descriptor) object {
 	if priority < -999 || priority > 999 {
 		priority = 0
 	}
-	return object{"id": node.ID, "name": label(row, node.Name), "protocol": node.Protocol, "priority": int(priority), "enabled": enabled(row), "parameters": node.Parameters}
+	return object{"id": node.ID, "name": label(row, node.Name), "protocol": node.Protocol, "familyID": node.Family, "needsAuth": node.NeedsAuth, "transport": node.Transport, "priority": int(priority), "enabled": enabled(row), "parameters": node.Parameters}
 }
 
 func readPeer(a *archive, p object) (object, error) {
@@ -576,7 +576,7 @@ func readArchive(data []byte, stage bool) (object, error) {
 			saved()
 			continue
 		}
-		profiles = append(profiles, object{"id": fresh("profile"), "syncOrigin": syncOrigin(p), "checks": checks, "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect"), "username": text(p, "username"), "otp": text(p, "authMode") == "otp", "all": (kind == "wireguard" || kind == "ssh") && flag(obj(p, "custom"), "all") && route != "", "name": name, "type": map[string]string{"wireguard": "WireGuard", "subscription": "Подписки", "ssh": "SSH", "bypass": "Напрямую", "openvpn": "OpenVPN"}[kind], "route": route, "privateRoute": private, "sources": sources})
+		profiles = append(profiles, object{"id": fresh("profile"), "syncOrigin": syncOrigin(p), "checks": checks, "protocolPolicy": text(p, "protocolPolicy"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect"), "username": text(p, "username"), "otp": text(p, "authMode") == "otp", "all": (kind == "wireguard" || kind == "ssh") && flag(obj(p, "custom"), "all") && route != "", "name": name, "type": map[string]string{"wireguard": "WireGuard", "subscription": "Подписки", "ssh": "SSH", "bypass": "Напрямую", "openvpn": "OpenVPN"}[kind], "route": route, "privateRoute": private, "sources": sources})
 	}
 	if stage && a.Databases != nil && stageDatabases(a.Databases) != nil {
 		return nil, badArchive

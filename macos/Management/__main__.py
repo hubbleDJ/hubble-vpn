@@ -98,7 +98,12 @@ def run(q):
     op = q["op"]
     b = q.get("data") or {}
     result = {}
-    if op == "read":
+    if op == "preview-source":
+        store = read_source(desktop if (desktop / "store.json").exists() else old)
+        body = fetch_subscription_bytes(b["url"]) if b.get("url") else b["key"].encode("utf-8")
+        rows = parse_private_nodes(body)
+        result = rows.preview() if hasattr(rows, 'preview') else dict(available=len(rows))
+    elif op == "read":
         store = read_source(desktop if (desktop / "store.json").exists() else old)
     elif op in ("save-source", "refresh-source"):
         store, result = update_subscription(editor, b, op == "refresh-source",

@@ -216,7 +216,7 @@ func (c *Catalog) importXray(p *core.Profile, entries []json.RawMessage) error {
 			return ErrFormat
 		}
 		c.data.Xray[id] = out
-		p.Nodes = append(p.Nodes, core.Node{ID: id, Protocol: xray.Protocol, SharedProbe: true})
+		p.Nodes = append(p.Nodes, core.Node{ID: id, Protocol: xray.Protocol, Family: out.Family(), Transport: out.Transport(), SharedProbe: true})
 	}
 	return nil
 }

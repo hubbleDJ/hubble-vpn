@@ -365,6 +365,7 @@ export function normalizeState(value) {
       icon: profileIconId(own(candidate, 'icon')),
       id, name: text(own(candidate, 'name')) || `Профиль ${index + 1}`, type,
       description: text(own(candidate, 'description'), 500), configs, archive: [...archive.values()],
+      protocolPolicy: typeof own(candidate,'protocolPolicy')==='string'?candidate.protocolPolicy:'',
       accessChecks: normalizeAccessChecks(own(candidate, 'accessChecks')),
       routing: normalizeRouting(own(candidate, 'routing'), geoCatalog),
       ...routingBinding(candidate, geoCatalog),

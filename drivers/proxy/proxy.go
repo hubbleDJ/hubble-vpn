@@ -159,6 +159,9 @@ func negotiate(c net.Conn, address, user, password string) (net.Conn, error) {
 	return negotiateCommand(c, address, user, password, false)
 }
 func negotiateCommand(c net.Conn, address, user, password string, udp bool) (net.Conn, error) {
+	return handshake(c, address, user, password, udp, nil)
+}
+func handshake(c net.Conn, address, user, password string, udp bool, associate func([]byte) (net.Conn, error)) (net.Conn, error) {
 	host, port, err := split(address)
 	if err != nil {
 		return nil, err
@@ -205,6 +208,9 @@ func negotiateCommand(c net.Conn, address, user, password string, udp bool) (net
 	}
 	req = binary.BigEndian.AppendUint16(req, port)
 	if udp {
+		if associate != nil {
+			return associate(req)
+		}
 		return associateUDP(c, req)
 	}
 	if _, err = c.Write(req); err != nil {
@@ -244,7 +250,16 @@ type buffered struct {
 func (c *buffered) Read(p []byte) (int, error) { return c.r.Read(p) }
 
 func connect(c net.Conn, address string) (net.Conn, error) {
+	return connectAuth(c, address, "", "")
+}
+func connectAuth(c net.Conn, address, user, password string) (net.Conn, error) {
 	req := &http.Request{Method: http.MethodConnect, URL: &url.URL{Host: address}, Host: address}
+	if user != "" {
+		req.Header = http.Header{}
+		req.SetBasicAuth(user, password)
+		req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
+		req.Header.Del("Authorization")
+	}
 	if err := req.Write(c); err != nil {
 		return nil, err
 	}

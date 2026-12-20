@@ -40,6 +40,13 @@ Payload/Applications/Hvpn.app/Contents/Info.plist
 Payload/Applications/Hvpn.app/Contents/MacOS/Hvpn
 Payload/Applications/Hvpn.app/Contents/MacOS/hvpnctl
 Payload/Applications/Hvpn.app/Contents/Resources/Hvpn.icns
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/amneziawg-go.txt
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/blake3.txt
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/btree.txt
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/cpuid.txt
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/golang-x.txt
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/quic-go.txt
+Payload/Applications/Hvpn.app/Contents/Resources/Licenses/yaml.txt
 Payload/Applications/Hvpn.app/Contents/Resources/Web/brand.png
 Payload/Applications/Hvpn.app/Contents/Resources/Web/index.html
 Payload/Applications/Hvpn.app/Contents/Resources/Web/panel.js

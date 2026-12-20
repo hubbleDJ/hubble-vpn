@@ -21,6 +21,7 @@ internal val Source.family:String get()=when(val protocol=servers.firstOrNull()?
 
 internal fun Profile.canLink(item:Source):Boolean {
     if(direct || (item.refreshable && item.servers.isEmpty()) || sources.any { it.libraryId==item.id })return false
+    if(sources.isNotEmpty() && (sources+item).any { s->s.servers.any { it.familyID=="cstp" } })return false
     if(sources.isEmpty())return item.family!="Напрямую" || route!=null
     return item.family in listOf("Подписки","OpenVPN") && sources.all { it.family==item.family }
 }

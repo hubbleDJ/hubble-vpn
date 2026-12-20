@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net"
@@ -9,6 +10,22 @@ import (
 )
 
 func TestAssociateLoopback(t *testing.T) {
+	testAssociation(t, false)
+}
+
+type labRelay string
+
+func (r labRelay) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, _, _ := net.SplitHostPort(address)
+	if host != "192.0.2.11" || network != "udp" {
+		return nil, errHandshake
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, string(r))
+}
+func TestRemoteUDP(t *testing.T) {
+	testAssociation(t, true)
+}
+func testAssociation(t *testing.T, remote bool) {
 	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
@@ -23,9 +40,18 @@ func TestAssociateLoopback(t *testing.T) {
 			return
 		}
 		reply := binary.BigEndian.AppendUint16([]byte{5, 0, 0, 1, 127, 0, 0, 1}, uint16(server.LocalAddr().(*net.UDPAddr).Port))
+		if remote {
+			copy(reply[4:8], []byte{192, 0, 2, 11})
+		}
 		_, _ = b.Write(reply)
 	}()
-	c, err := associateUDP(a, []byte{5, 1, 0, 1, 192, 0, 2, 1, 0, 53})
+	req := []byte{5, 1, 0, 1, 192, 0, 2, 1, 0, 53}
+	var c net.Conn
+	if remote {
+		c, err = remoteUDP(t.Context(), labSocket{a}, req, labRelay(server.LocalAddr().String()))
+	} else {
+		c, err = associateUDP(a, req)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

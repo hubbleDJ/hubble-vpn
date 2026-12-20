@@ -971,6 +971,22 @@ function batchButton(kind,p) {
   return `<button class="button" data-action="${kind}-profile" data-profile="${esc(p.id)}"${inProgress || !p.configs.some(c=>c.enabled&&(kind!=='refresh'||c.kind==='url')) ? ' disabled' : ''}>${icon(kind==='ping'?'activity':'refresh',inProgress ? kind==='ping'?'pulse':'spin' : '')}${kind==='ping' ? inProgress?'Проверяем…':'Пинг' : inProgress?'Обновляем…':'Обновить'}</button>`;
 }
 let librarySearch='', libraryServerSearch='', lastSource='';
+async function reviewServers(draft,body,output){
+  const result=await api('/api/hvpn/preview-source',body);
+  if(modalDraft!==draft)return false;
+  const {report:r,fingerprint,available}=result;
+  if(!r)return true;
+  draft.review=fingerprint;
+  const issues=r.Skipped||[];
+  output.textContent=['Доступно '+available+' из '+r.Total+' · дубликаты '+r.Duplicates+' · пропущено '+issues.length,
+    Object.entries(r.Families).map(([k,v])=>k+' · '+v).join('    '),
+    ...issues.map(x=>'№ '+x.Index+' · '+x.Reason)].join('\n');
+  output.style.cssText='white-space:pre-line;color:inherit;max-height:12em;overflow:auto';
+  output.hidden=false;
+  output.scrollIntoView({block:'nearest'});
+  return false;
+}
+
 function staticProtocol(source){
   const types=new Set((source.servers||[]).map(s=>s.type.toLowerCase()));
   if(types.size===1){
@@ -1042,7 +1058,7 @@ const sourceKinds=[
   ['hysteria2','key','Hysteria2','Ссылки hy2:// или hysteria2://'],
   ['openvpn','briefcase','OpenVPN','Файл .ovpn или архив ZIP'],
   ['wireguard','routing','WireGuard','Файл .conf или ручная настройка'],
-  ['static','file','Xray','JSON или список ключей'],
+  ['static','file','Серверы','Ключи, прокси, JSON или YAML'],
   ['ssh','lock','SSH-туннель','TCP через свой сервер'],
   ['bypass','globe','Прямой маршрут','Без VPN для выбранных адресов'],
 ];
@@ -1094,6 +1110,35 @@ function setupKeyList(input){
   };
   input.oninput();
 }
+function addSourceQR(form,input,error){
+  const reader=window.webkit?.messageHandlers?.hvpnSourceQR;
+  if(!reader || !input)return;
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='button small';
+  button.textContent='QR-код из изображения';
+  input.closest('label').after(button);
+  button.onclick=async()=>{
+    button.disabled=true;
+    try{
+      const text=(await reader.postMessage({}))?.trim();
+      if(!text || !form.isConnected)return;
+      if(/^hvpn:lan:/i.test(text)){
+        error.textContent='Это код переноса. Открой «Настройки» → «Отправить».';
+        error.hidden=false;return;
+      }
+      if(input.name==='address'&&!/^https:\/\//i.test(text)){
+        error.textContent='Здесь нужна HTTPS-подписка. Для ключа выбери «Серверы».';
+        error.hidden=false;return;
+      }
+      input.value=text;
+      input.dispatchEvent(new Event('input',{bubbles:true}));
+    }catch{
+      error.textContent='Выбери изображение с одним QR-кодом размером до 8 МБ.';
+      error.hidden=false;
+    }finally{button.disabled=false}
+  };
+}
 function localSourceForm(kind){
   const [, , title]=sourceKinds.find(([id])=>id===kind);
   const draft=modalDraft={mode:'subscription'};
@@ -1106,8 +1151,8 @@ function localSourceForm(kind){
       fields=keyListField(kind);
       break;
     case 'static':
-      fields=`<label class="field"><span>Серверы Xray</span><textarea rows="4" name="raw" class="input private-config" spellcheck="false" autocorrect="off" placeholder="JSON или по одному ключу на строку"></textarea>
-        <small>Можно выбрать файл до 2 МБ. Импортируются только серверы. Маршруты задаются в профиле.</small></label>${selectFile('.json,.txt',false,false)}`;
+      fields=`<label class="field"><span>Серверы · ключи, прокси, JSON, YAML</span><textarea rows="4" name="raw" class="input private-config" spellcheck="false" autocorrect="off" placeholder="JSON или по одному ключу на строку"></textarea>
+        <small>HTTPS здесь означает прокси. Для Cisco укажи anyconnect:// и адрес шлюза отдельным источником. Нужен ручной вход. Файлы до 2 МБ.</small></label>${selectFile('.json,.txt,.yaml,.yml',false,false)}`;
       break;
     case 'openvpn':
       fields=`<p class="form-note">Выбери один .ovpn или .conf вместе с нужными сертификатами и ключами либо один ZIP. До 32 МБ.</p>
@@ -1116,7 +1161,7 @@ function localSourceForm(kind){
       break;
     case 'wireguard':
       fields=`<label class="field"><span>Способ настройки</span><select name="method" class="input"><option value="file">Из файла .conf</option><option value="manual">Вручную · OpenWrt</option></select></label>
-        <fieldset data-method="file">${selectFile('.conf')}<small>Один пир, IPv4, DNS и AllowedIPs. Поддерживается PresharedKey.</small></fieldset>
+        <fieldset data-method="file"><label class="field"><span>Ссылка Amnezia или текст .conf</span><textarea rows="2" name="raw" class="input private-config" spellcheck="false" autocorrect="off" placeholder="vpn://…"></textarea></label>${selectFile('.conf,.txt',false,false)}<small>Один пир, адреса IPv4 или IPv6, DNS и AllowedIPs. Поддерживаются PresharedKey и AmneziaWG 1.0–2.0.</small></fieldset>
         <fieldset data-method="manual" hidden disabled>${ownFields({type:kind,standalone:true})}</fieldset>`;
       break;
     case 'ssh':
@@ -1134,6 +1179,7 @@ function localSourceForm(kind){
   const form=modal.querySelector('form'),submit=form.querySelector('[type=submit]'),error=form.querySelector('[role=alert]');
   const field=name=>form.elements.namedItem(name);
   form.querySelector('[data-back]').onclick=()=>{if(!draft.saving)chooseSourceKind()};
+  if(kind==='static'||kind==='wireguard')addSourceQR(form,field('raw'),error);
   if(batch)setupKeyList(field('key'));
   if(field('method'))field('method').onchange=()=>{
     for(const group of form.querySelectorAll('[data-method]'))group.hidden=group.disabled=group.dataset.method!==field('method').value;
@@ -1159,7 +1205,7 @@ function localSourceForm(kind){
         payload.files=await encodeImportFiles(files);
         payload.consent=field('consent').checked;
       }else if(kind==='static'||data.get('method')==='file'){
-        if(files[0]?.size>(kind==='static'?2097152:65536))throw new Error('Файл слишком большой.');
+        if(files[0]?.size>(kind==='static'?2097152:262144))throw new Error('Файл слишком большой.');
         const raw=files.length?await files[0].text():data.get('raw');
         if(!raw?.trim())throw new Error('Выбери файл или вставь конфигурацию.');
         if(kind==='static')payload.key=raw;
@@ -1174,6 +1220,11 @@ function localSourceForm(kind){
         payload.skipInvalid=field('skipInvalid').checked;
       }
       await saveQueue;
+      if(kind==='static'){
+        if(!draft.review && !await reviewServers(draft,payload,error))return;
+        payload.fingerprint=draft.review;
+        draft.review=null;
+      }
       acceptEnvelope(await api('/api/hvpn/create-source',payload),true);
       if(modalDraft!==draft)return;
       draft.saving=false;
@@ -1193,9 +1244,10 @@ function localSourceForm(kind){
       error.scrollIntoView({block:'nearest'});
     }finally{
       submit.disabled=draft.saving=false;
-      submit.textContent='Добавить';
+      submit.textContent=draft.review?'Добавить совместимые':'Добавить';
     }
   };
+  form.addEventListener('input',()=>{draft.review=null;error.hidden=true;submit.textContent='Добавить'});
   openModal();
   field('title').focus();
 }
@@ -1234,12 +1286,13 @@ function editSource(s,remove=false){
     <button class="button" type="button" data-action="close-modal">Отмена</button>
     <button class="button ${remove?'danger':'primary'}" type="submit">${remove?'Удалить':s?'Сохранить':'Добавить'}</button></div></form>`;
   const form=modal.querySelector('form'),submit=form.querySelector('button[type=submit]'),error=form.querySelector('[role=alert]');
+  if(!remove && url)addSourceQR(form,form.elements.namedItem('address'),error);
   form.onsubmit=async e=>{
     e.preventDefault();
     if(draft.saving)return;
     const name=form.elements.namedItem('title')?.value.trim();
     const address=form.elements.namedItem('address')?.value.trim();
-    const original=submit.textContent;
+    const original=remove?'Удалить':s?'Сохранить':'Добавить';
     submit.disabled=draft.saving=true;
     submit.textContent=address?'Загружаем…':'Сохраняем…';
     error.hidden=true;
@@ -1263,7 +1316,10 @@ function editSource(s,remove=false){
         if(!await persist({...state,libraryChange:{id,remove,name}}))throw new Error('Не удалось сохранить изменение.');
       }else{
         await saveQueue;
-        const reply=await api('/api/hvpn/action',{action:'save-source',configId:id,create:!s,name,url:address});
+        if(!draft.review && !await reviewServers(draft,{url:address},error))return;
+        const fingerprint=draft.review;
+        draft.review=null;
+        const reply=await api('/api/hvpn/action',{action:'save-source',configId:id,create:!s,name,url:address,fingerprint});
         acceptEnvelope(reply,true,reply.operation?.id);
         if(reply.operation)await waitForOperation(reply.operation.id,daemonInstanceId);
       }
@@ -1279,9 +1335,10 @@ function editSource(s,remove=false){
       error.hidden=false;
     }finally{
       submit.disabled=draft.saving=false;
-      submit.textContent=original;
+      submit.textContent=draft.review?'Добавить совместимые':original;
     }
   };
+  form.addEventListener('input',()=>{draft.review=null;error.hidden=true;submit.textContent=remove?'Удалить':s?'Сохранить':'Добавить'});
   openModal();
 }
 
@@ -1488,6 +1545,18 @@ function configRow(p,c,current) {
       <span class="config-ping">${isBusy('ping',p.id,c.id)?'…':values.length?`${Math.min(...values)} мс`:'—'}</span>
       <small>${esc(hint)}</small>${icon('chevron')}</button>${configToggle(p,c)}${deleteConfigButton(p,c)}</div>`;
 }
+function serverProtocol(s){
+  const id=String(s.type||'').toLowerCase();
+  return protocolRegistry.find(x=>x.ID===id || x.Name.toLowerCase().replaceAll(' ','')===id);
+}
+function protocolLabel(s){return serverProtocol(s)?.Name || s.type.toUpperCase()}
+function policyIssue(p,s){
+  const cap=serverProtocol(s), rule=p?.protocolPolicy||'auto';
+  if(rule==='auto')return cap?.Legacy?'Устаревшая версия. Разреши её явно в настройках профиля.':'';
+  if(rule.startsWith('only:')&&cap?.ID===rule.slice(5))return '';
+  if(rule.startsWith('priority:')&&rule.slice(9).split(/[;,]/).includes(cap?.ID))return '';
+  return 'Этот протокол запрещён в настройках профиля.';
+}
 function serverControls(p,c,s,archive=false){
   const key=probeKey(p.id,s.id),probe=serverProbes.get(key);
   const support=serverSupport.get(key)||normalizeServerSupport(null);
@@ -1502,6 +1571,8 @@ function serverControls(p,c,s,archive=false){
   const ping=`<button class="icon-button" id="server-ping-${esc(c.id)}-${esc(s.id)}" data-action="ping-server" ${attrs} aria-label="Пинг сервера ${esc(s.name)}"${disabledPing?' disabled':''}>${icon('activity',pinging?'pulse':'')}</button>`;
   const latency=`<span class="server-ping-value ${result.blocked?'amber':failed?'error':''}" role="status">${failed?icon('info'):''}${esc(result.label)}</span>`;
   const detail=`${result.detail?`<p class="server-probe-detail error">${esc(result.detail)}</p>`:''}${renderServerSupport(support,probe,`${p.id}:${c.id}:${s.id}`,{esc})}`;
+  const conflict=policyIssue(p,s);
+  if(conflict)return {priority,toggle,ping:'',latency:'<small>Запрещён</small>',detail:'<p class="muted">'+esc(conflict)+'</p>',support,failed:false,retry:''};
   if(s.filtered)return {priority,toggle:'—',ping:'',latency:'<small>Исключён</small>',detail:'<p class="muted">Сервер исключён фильтром или источник отвязан.</p>'+detail,support,failed:false,retry:''};
   return {priority,toggle,ping,latency,detail,support,failed,retry};
 }
@@ -1513,7 +1584,7 @@ function serverInspector(p,c){
   else if(c.servers.length>1)body=`<button class="button" data-action="select-source" data-profile="${esc(p.id)}" data-config="${esc(c.id)}">${serversLabel(c.servers.length)} ${icon('chevron')}</button>`;
   else {
     const row=serverControls(p,c,s);
-    body=`<div class="inspector-name">${profileIcon(p)}<h3>${esc(s.name)}</h3><code class="server-type">${esc(s.type.toUpperCase())}</code>${row.toggle}</div>
+    body=`<div class="inspector-name">${profileIcon(p)}<h3>${esc(s.name)}</h3><code class="server-type">${esc(protocolLabel(s))}</code>${row.toggle}</div>
       <div class="inspector-props">
       <div><span title="Чем больше число, тем выше приоритет">Приоритет</span>${row.priority}</div>
       <div>Задержка <div class="server-probe">${row.latency}${row.ping}</div></div></div>
@@ -1557,7 +1628,7 @@ function serverRow(p,c,s,archive) {
     <td><button type="button" aria-label="Параметры · ${esc(s.name)}" aria-expanded="${open}" aria-controls="${id}" data-action="expand-server" data-profile="${esc(p.id)}" data-config="${esc(c.id)}" data-server="${esc(s.id)}" data-scope="${archive?'archive':'config'}">
       ${icon(open?'down':'chevron')}<span class="server-name" title="${esc(s.name)}">${esc(s.name)}</span></button>
       ${archive?`<small class="archive-source">${esc((s.sourceNames||[]).join(' · ')||'Предыдущая подписка')}</small>`:''}</td>
-    <td><span class="server-type">${esc(s.type.toUpperCase())}</span></td>
+    <td><span class="server-type">${esc(protocolLabel(s))}</span></td>
     <td>${row.priority}</td><td>${row.latency}</td><td>${row.ping}</td><td>${row.toggle}</td>
     </tr>${open?`<tr id="${id}"><td colspan="6"><div class="server-details">
       <div><strong>${esc(s.name)}</strong>${row.detail}${row.retry}</div><div><h3 class="caption">Параметры импорта</h3>${serverParameters(row.support)}</div></div></td></tr>`:''}`;
@@ -1916,8 +1987,35 @@ ${esc(draft.values[tab])}</textarea>
   </fieldset>${p?.type==='openvpn'?renderOpenVPNRoutes(p,configFacts,getRuntime(p),daemonOnline&&daemonReady,{esc,icon,timeLabel:workRouteTimeLabel}):''}`;
 }
 
+const protocolRegistry=(/* embedded protocols */ []).filter(x=>!x.Separate);
+function protocolFields(p,d){
+  if(p.type!=='subscription')return '';
+  const [mode,raw='']=(d.protocolPolicy||'auto').split(':');
+  const ranks=new Map();
+  raw.split(';').forEach((row,i)=>row.split(',').forEach(k=>ranks.set(k,i+1)));
+  const choice=(value,label,sel)=>'<option value="'+esc(value)+'" '+(sel?'selected':'')+'>'+esc(label)+'</option>';
+  const list=protocolRegistry.map(x=>choice(x.ID,x.Name,x.ID===raw)).join('');
+  const rows=protocolRegistry.map(x=>'<label class="field"><span>'+esc(x.Name)+'</span><select class="input" data-rank="'+x.ID+'">'+choice('0','Исключить',!ranks.has(x.ID))+protocolRegistry.map((_,i)=>choice(String(i+1),'Группа '+(i+1),ranks.get(x.ID)===i+1)).join('')+'</select></label>').join('');
+  return '<div class="settings-divider"></div><h3>Протоколы</h3><label class="field"><span>Выбор сервера</span><select class="input" data-mode-policy>'+choice('auto','Автоматически',mode==='auto')+choice('priority','По приоритету',mode==='priority')+choice('only','Только один протокол',mode==='only')+'</select></label>'+
+    (mode==='only'?'<label class="field"><span>Разрешённый протокол</span><select class="input" data-only-policy>'+choice('','Выберите протокол',!raw)+list+'</select></label>':
+     mode==='priority'?'<p>Сначала группа 1. Внутри группы действуют приоритеты серверов.</p><div class="field-grid">'+rows+'</div>':'');
+}
+function editProtocolPolicy(input){
+  if(!input.matches('[data-mode-policy],[data-only-policy],[data-rank]'))return false;
+  const form=input.form,d=settingsDraft(findProfile(form.dataset.profile));
+  if(input.hasAttribute('data-mode-policy')){
+    d.protocolPolicy=input.value==='auto'?'':input.value+':';render();
+    document.querySelector('[data-mode-policy]')?.focus();
+  }else if(input.hasAttribute('data-only-policy'))d.protocolPolicy='only:'+input.value;
+  else{
+    const groups=new Map();
+    form.querySelectorAll('[data-rank]').forEach(e=>{const rank=Number(e.value);if(rank){if(!groups.has(rank))groups.set(rank,[]);groups.get(rank).push(e.dataset.rank)}});
+    d.protocolPolicy='priority:'+Array.from(groups.keys()).sort((a,b)=>a-b).map(k=>groups.get(k).join(',')).join(';');
+  }
+  return true;
+}
 function settingsDraft(p) {
-  if (!settingsDrafts.has(p.id)) settingsDrafts.set(p.id,{name:p.name,icon:p.icon||'',description:p.description,authMode:p.authMode,autoConnect:p.autoConnect===true,username:p.username||'',password:credentials.get(p.id)?.password||''});
+  if (!settingsDrafts.has(p.id)) settingsDrafts.set(p.id,{protocolPolicy:p.protocolPolicy||"",name:p.name,icon:p.icon||'',description:p.description,authMode:p.authMode,autoConnect:p.autoConnect===true,username:p.username||'',password:credentials.get(p.id)?.password||''});
   return settingsDrafts.get(p.id);
 }
 function iconPicker(p, draft) {
@@ -1944,7 +2042,7 @@ function autoConnectField(p,d){
 }
 function settingsTab(p) {
   const d = settingsDraft(p);
-  return `<form id="profile-settings" data-profile="${esc(p.id)}"><section class="panel settings-panel"><div class="panel-head"><h2>Настройки профиля</h2><button class="button" type="button" data-action="copy-profile" data-profile="${esc(p.id)}">${icon('copy')}Создать копию</button></div><div class="field-grid"><label class="field"><span>Название профиля</span><input class="input" id="settings-name" name="name" value="${esc(d.name)}" required maxlength="80" autocomplete="off"></label><label class="field"><span>Тип подключения</span><input class="input" value="${typeName(p.type)}" disabled></label></div><div class="settings-divider"></div><label class="field"><span>Описание <span class="optional">необязательно</span></span><input class="input" id="settings-description" name="description" value="${esc(d.description)}" maxlength="180" placeholder="Для чего нужен этот профиль"></label>${iconPicker(p,d)}${autoConnectField(p,d)}${p.type === 'openvpn' ? `<div class="settings-divider"></div><h2>Авторизация</h2><label class="field"><span>Способ входа</span><select id="settings-auth" name="authMode"><option value="otp"${d.authMode==='otp'?' selected':''}>Логин и одноразовый код</option><option value="password"${d.authMode==='password'?' selected':''}>Логин и постоянный пароль</option></select><small>${d.authMode==='otp'?'Одноразовый код запрашивается при каждом подключении.':'Если логин и пароль заполнены, повторно спрашивать их не будем.'}</small></label><div class="field-grid"><label class="field"><span>Логин</span><input class="input" id="settings-username" name="username" value="${esc(d.username)}" maxlength="128" placeholder="username" autocomplete="off"></label>${d.authMode==='password' ? `<label class="field"><span>Пароль</span><div class="credential-field"><input class="input" id="settings-password" name="password" type="password" value="${esc(d.password)}" placeholder="Запрашивать при подключении" autocomplete="new-password" maxlength="512"><button type="button" class="icon-button" data-action="reveal" data-target="settings-password" aria-label="Показать пароль">${icon('eye')}</button></div></label>` : `<div class="field"><span>Одноразовый код</span><input class="input" placeholder="Вводится при подключении" disabled><small>Код не сохраняется.</small></div>`}</div><div class="form-note">${icon('lock')}Логин сохраняется локальным демоном и останется после перезагрузки. Постоянный пароль хранится только в памяти вкладки; одноразовый код не сохраняется.</div>` : ''}<div class="form-error" id="settings-error" role="alert"></div><div class="editor-foot"><small>Изменения относятся только к этому профилю.</small><button class="button primary" type="submit">${icon('check')}Сохранить</button></div></section></form><section class="panel settings-panel danger-zone"><div><h3>Удалить профиль</h3><p>Будут удалены его настройки и список конфигураций.</p></div><button class="button danger" data-action="delete-profile" data-profile="${esc(p.id)}">${icon('trash')}Удалить</button></section>`;
+  return `<form id="profile-settings" data-profile="${esc(p.id)}"><section class="panel settings-panel"><div class="panel-head"><h2>Настройки профиля</h2><button class="button" type="button" data-action="copy-profile" data-profile="${esc(p.id)}">${icon('copy')}Создать копию</button></div><div class="field-grid"><label class="field"><span>Название профиля</span><input class="input" id="settings-name" name="name" value="${esc(d.name)}" required maxlength="80" autocomplete="off"></label><label class="field"><span>Тип подключения</span><input class="input" value="${typeName(p.type)}" disabled></label></div>${protocolFields(p,d)}<div class="settings-divider"></div><label class="field"><span>Описание <span class="optional">необязательно</span></span><input class="input" id="settings-description" name="description" value="${esc(d.description)}" maxlength="180" placeholder="Для чего нужен этот профиль"></label>${iconPicker(p,d)}${autoConnectField(p,d)}${p.type === 'openvpn' ? `<div class="settings-divider"></div><h2>Авторизация</h2><label class="field"><span>Способ входа</span><select id="settings-auth" name="authMode"><option value="otp"${d.authMode==='otp'?' selected':''}>Логин и одноразовый код</option><option value="password"${d.authMode==='password'?' selected':''}>Логин и постоянный пароль</option></select><small>${d.authMode==='otp'?'Одноразовый код запрашивается при каждом подключении.':'Если логин и пароль заполнены, повторно спрашивать их не будем.'}</small></label><div class="field-grid"><label class="field"><span>Логин</span><input class="input" id="settings-username" name="username" value="${esc(d.username)}" maxlength="128" placeholder="username" autocomplete="off"></label>${d.authMode==='password' ? `<label class="field"><span>Пароль</span><div class="credential-field"><input class="input" id="settings-password" name="password" type="password" value="${esc(d.password)}" placeholder="Запрашивать при подключении" autocomplete="new-password" maxlength="512"><button type="button" class="icon-button" data-action="reveal" data-target="settings-password" aria-label="Показать пароль">${icon('eye')}</button></div></label>` : `<div class="field"><span>Одноразовый код</span><input class="input" placeholder="Вводится при подключении" disabled><small>Код не сохраняется.</small></div>`}</div><div class="form-note">${icon('lock')}Логин сохраняется локальным демоном и останется после перезагрузки. Постоянный пароль хранится только в памяти вкладки; одноразовый код не сохраняется.</div>` : ''}<div class="form-error" id="settings-error" role="alert"></div><div class="editor-foot"><small>Изменения относятся только к этому профилю.</small><button class="button primary" type="submit">${icon('check')}Сохранить</button></div></section></form><section class="panel settings-panel danger-zone"><div><h3>Удалить профиль</h3><p>Будут удалены его настройки и список конфигураций.</p></div><button class="button danger" data-action="delete-profile" data-profile="${esc(p.id)}">${icon('trash')}Удалить</button></section>`;
 }
 function openModal() {
   if (!modal.open) { returnFocus = document.activeElement; modal.showModal(); }
@@ -2320,6 +2418,12 @@ async function sendProfileAuth(p,auth,reportError,reconnect=false) {
     const current=findProfile(p.id);
     if(!current||current.authMode!==p.authMode){reportError('Настройки профиля изменились. Проверь данные авторизации и повтори попытку.');return false;}
     p=current;
+    const gateway=ciscoServer(p)?.name;
+    if(gateway){
+      if(auth.gateway!==gateway){reportError('Сервер изменился. Повтори вход.');return false;}
+      const login={username:auth.username+'@'+gateway,secret:auth.secret};
+      return await (reconnect?reconnectProfile(p,login):startConnection(p,login));
+    }
     const awaiting=!reconnect&&getRuntime(p).status==='auth_required';
     if(!awaiting&&!isOwn(p)&&!p.configs.some(eligibleConfig)){reportError('Включи хотя бы одну конфигурацию и сервер в ней.');return false;}
     const draft=cardAuthDraft(p);
@@ -2347,7 +2451,11 @@ async function submitCardAuth(form,reconnect=false) {
     if(input?.isConnected)input.focus();
   }
 }
+function ciscoServer(p){
+  return p?.configs?.flatMap(c=>c.servers||[]).find(s=>s.type==='cstp');
+}
 async function connectWithDraft(p) {
+  if(ciscoServer(p))return askCredentials(p);
   if(p.type!=='openvpn'||getRuntime(p).needsLogin===false)return startConnection(p);
   const draft=cardAuthDraft(p),auth={username:draft.username.trim(),secret:draft.secret};
   if(authError(p,auth))return askCredentials(p);
@@ -2374,6 +2482,7 @@ async function reconnectProfile(p,auth=null) {
   }finally{reconnecting.delete(p.id);render();}
 }
 async function reconnectWithDraft(p) {
+  if(ciscoServer(p))return askCredentials(p,true);
   if(connectionPending(p))return;
   if(p.type!=='openvpn'||getRuntime(p).needsLogin===false)return reconnectProfile(p);
   if(p.authMode==='otp'){clearOneTimeCode(p);return askCredentials(p,true);}
@@ -2383,8 +2492,9 @@ async function reconnectWithDraft(p) {
 }
 function askCredentials(p,reconnect=false) {
   const draft=cardAuthDraft(p);
-  modalDraft={mode:'auth',profileId:p.id,reconnect};
-  modal.innerHTML=`${modalHeader(`${reconnect?'Переподключить':'Подключить'} «${esc(p.name)}»`,p.authMode==='otp'?'Укажи логин и одноразовый код.':'Укажи логин и пароль для подключения.')}<form id="auth-form" class="modal-form" data-profile="${esc(p.id)}" data-reconnect="${reconnect}"><div class="modal-body">${reconnect?'<p class="muted">После подтверждения текущий профиль отключится и подключится заново.</p>':''}<div class="note muted-note">${icon('info')}Логин сохранится в профиле после отправки. Код или пароль будет передан локальному демону для входа в OpenVPN; на диск и в журнал он не записывается.</div><label class="field"><span>Логин</span><input class="input" name="username" value="${esc(draft.username)}" placeholder="username" required maxlength="128" autocomplete="off" autofocus></label><label class="field"><span>${p.authMode==='otp'?'Одноразовый код':'Пароль'}</span><input class="input ${p.authMode==='otp'?'otp-input':''}" name="secret" type="password" ${p.authMode==='otp'?'inputmode="numeric" pattern="[0-9]{6,8}" minlength="6" maxlength="8"':'maxlength="512"'} value="${esc(draft.secret)}" placeholder="${p.authMode==='otp'?'••••••':'Пароль'}" required autocomplete="new-password"><small>${p.authMode==='otp'?'Код используется для одной попытки и не сохраняется.':'Пароль остаётся в памяти вкладки до её перезагрузки.'}</small></label><div class="form-error" id="modal-error" role="alert"></div></div><div class="modal-foot"><small>Авторизация в OpenVPN</small><div class="actions"><button class="button ghost" type="button" data-action="close-modal">Отмена</button><button class="button primary" type="submit">${icon(reconnect?'refresh':'power')}${reconnect?'Переподключиться':'Подключиться'}</button></div></div></form>`;
+  const cisco=ciscoServer(p);
+  modalDraft={mode:'auth',profileId:p.id,reconnect,gateway:cisco?.name};
+  modal.innerHTML=`${modalHeader(`${reconnect?'Переподключить':'Подключить'} «${esc(p.name)}»`,p.authMode==='otp'?'Укажи логин и одноразовый код.':'Укажи логин и пароль для подключения.')}<form id="auth-form" class="modal-form" data-profile="${esc(p.id)}" data-reconnect="${reconnect}"><div class="modal-body">${reconnect?'<p class="muted">После подтверждения текущий профиль отключится и подключится заново.</p>':''}<div class="note muted-note">${icon('info')}${cisco?'Cisco CSTP · '+esc(cisco.name)+' · Разовый вход. Проверь адрес шлюза.':'Логин сохранится в профиле после отправки. Код или пароль используется для входа в OpenVPN.'}</div><label class="field"><span>Логин</span><input class="input" name="username" value="${esc(draft.username)}" placeholder="username" required maxlength="128" autocomplete="off" autofocus></label><label class="field"><span>${p.authMode==='otp'?'Одноразовый код':'Пароль'}</span><input class="input ${p.authMode==='otp'?'otp-input':''}" name="secret" type="password" ${p.authMode==='otp'?'inputmode="numeric" pattern="[0-9]{6,8}" minlength="6" maxlength="8"':'maxlength="512"'} value="${esc(draft.secret)}" placeholder="${p.authMode==='otp'?'••••••':'Пароль'}" required autocomplete="new-password"><small>${p.authMode==='otp'?'Код используется для одной попытки и не сохраняется.':'Пароль остаётся в памяти вкладки до её перезагрузки.'}</small></label><div class="form-error" id="modal-error" role="alert"></div></div><div class="modal-foot"><small>Авторизация в OpenVPN</small><div class="actions"><button class="button ghost" type="button" data-action="close-modal">Отмена</button><button class="button primary" type="submit">${icon(reconnect?'refresh':'power')}${reconnect?'Переподключиться':'Подключиться'}</button></div></div></form>`;
   openModal();
 }
 function parseRules(value) {return [...new Set(value.split('\n').map(v=>v.trim()).filter(Boolean))];}
@@ -2436,6 +2546,10 @@ async function saveRoutes(p) {
 async function saveSettings(form) {
   const p=findProfile(form.dataset.profile),d=settingsDraft(p);
   if(!d.name.trim()){document.getElementById('settings-error').textContent='Укажи название профиля.';return;}
+  if(p.type==='subscription'){
+    if(d.protocolPolicy?.endsWith(':')){document.getElementById('settings-error').textContent='Разреши хотя бы один протокол.';return;}
+    p.protocolPolicy=d.protocolPolicy||'';
+  }
   p.name=d.name.trim();p.description=d.description.trim();p.authMode=d.authMode;
   p.icon=profileIconId(d.icon);
   if(readiness.autoConnect===true)p.autoConnect=d.autoConnect===true;
@@ -3012,6 +3126,7 @@ document.addEventListener('input',event=>{
   if(input.closest('#geo-form'))geoFormDraft=Object.fromEntries(new FormData(input.closest('#geo-form')));
 });
 document.addEventListener('change',event=>{
+  if(editProtocolPolicy(event.target))return;
   const {serviceChoice,serviceMode}=event.target.dataset;
   if(serviceChoice||serviceMode){
     const id=serviceChoice||serviceMode;
@@ -3061,6 +3176,7 @@ document.addEventListener('submit',async event=>{
     const auth={username:String(data.get('username')||'').trim(),secret:String(data.get('secret')||'')};
     const error=authError(p,auth);if(error)return showFormError(error);
     const reconnect=form.dataset.reconnect==='true';
+    auth.gateway=modalDraft?.gateway;
     closeModal();
     await sendProfileAuth(p,auth,message=>{cardAuthDraft(p).error=message;toast(message,true);},reconnect);
   }else if(form.id==='delete-config-form')await removeConfig();
@@ -3168,7 +3284,7 @@ window.hvpnMenu=async function(action,id,configId){
     for(const entry of state.profiles.filter(p=>p.autoConnect&&p.type!=='direct')){
       const p=findProfile(entry.id);
       if(!p?.autoConnect||running(p)===start||menuRow(p).status==='stopping')continue;
-      if(start&&p.type==='openvpn'&&getRuntime(p).needsLogin!==false){
+      if(start&&(ciscoServer(p)||p.type==='openvpn'&&getRuntime(p).needsLogin!==false)){
         issues.push(menuLabel(p.name)+' — нужен вход');
         continue;
       }

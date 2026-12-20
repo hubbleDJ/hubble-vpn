@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	ac "github.com/amnezia-vpn/amneziawg-go/conn"
+	ad "github.com/amnezia-vpn/amneziawg-go/device"
 	"golang.org/x/crypto/ssh"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -116,16 +118,40 @@ func TestSSH(t *testing.T) {
 }
 
 func TestHome(t *testing.T) {
+	for _, kind := range []string{"wireguard", "awg1", "awg15", "awg2"} {
+		t.Run(kind, func(t *testing.T) { exercisePeer(t, kind) })
+	}
+}
+func exercisePeer(t *testing.T, kind string) {
 	router := Profile{Kind: Home, Seed: seed()}
 	p := Profile{Kind: Home, Seed: seed(), Settings: Settings{Host: "127.0.0.1", DNS: "10.77.0.1", IP: "10.77.0.2", Key: router.PublicKey()}}
 	tun, n, err := netstack.CreateNetTUN([]netip.Addr{netip.MustParseAddr(p.DNS)}, nil, 1280)
 	if err != nil {
 		t.Fatal(err)
 	}
-	dev := device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	var dev wgDevice
+	p.PresharedKey = seed()
+	if kind == "wireguard" {
+		dev = device.NewDevice(tun, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	} else {
+		p.AWG = map[string]string{"jc": "2", "jmin": "10", "jmax": "20", "s1": "5", "s2": "12", "h1": "83", "h2": "104", "h3": "153", "h4": "199"}
+		if kind == "awg15" {
+			p.AWG["i1"] = "<b 0x0102>"
+		}
+		if kind == "awg2" {
+			p.AWG["s3"] = "7"
+			p.AWG["s4"] = "8"
+			p.AWG["h1"] = "83-95"
+		}
+		dev = ad.NewDevice(awgTunnel(tun), ac.NewDefaultBind(), ad.NewLogger(ad.LogLevelSilent, ""))
+	}
+	prefix, detected, err := p.AWGConfig()
+	if err != nil || detected != kind {
+		t.Fatal("bad version")
+	}
 	defer dev.Close()
 	pub, _ := base64.StdEncoding.DecodeString(p.PublicKey())
-	if dev.IpcSet(fmt.Sprintf("private_key=%x\npublic_key=%x\nallowed_ip=%s/32\n", router.Seed, pub, p.IP)) != nil || dev.Up() != nil {
+	if dev.IpcSet(prefix+fmt.Sprintf("private_key=%x\npublic_key=%x\npreshared_key=%x\nallowed_ip=%s/32\n", router.Seed, pub, p.PresharedKey, p.IP)) != nil || dev.Up() != nil {
 		t.Fatal("test peer setup")
 	}
 	var buf bytes.Buffer

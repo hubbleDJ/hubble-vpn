@@ -156,7 +156,7 @@ internal class Vault(private val app: Application) {
                 if(template!=null && !s.has("raw"))return@map template.copy(enabled=item.getBoolean("enabled"),priority=item.getInt("priority"))
                 val params=item.getJSONObject("parameters")
                 Server(item.getString("name"),null,enabled=item.getBoolean("enabled"),
-                    priority=item.getInt("priority"),protocol=item.getString("protocol"),
+                    priority=item.getInt("priority"),protocol=item.getString("protocol"),familyID=item.optString("familyID"),transport=item.optString("transport"),
                     parameters=params.keys().asSequence().associateWith{params.getString(it)},id=item.getString("id"),needsAuth=item.optBoolean("needsAuth"))
             }
             return Source(s.getString("name"),nodes,s.getBoolean("enabled"),id,material.subscription.isNotEmpty(),
@@ -170,7 +170,7 @@ internal class Vault(private val app: Application) {
                 type=p.getString("type"),lastNode=p.optString("lastNode").ifBlank{null},privateRoute=p.optString("privateRoute").ifBlank { null },route=p.optString("route").ifBlank { null },sources=sources.filterIndexed { i,_-> !p.getJSONArray("sources").getJSONObject(i).optBoolean("archive") },
                 archive=sources.filterIndexed { i,_-> p.getJSONArray("sources").getJSONObject(i).optBoolean("archive") },
                 all=p.optBoolean("all"),autoConnect=p.optBoolean("autoConnect"),username=p.optString("username"),otp=p.optBoolean("otp"),
-                checks=p.optJSONArray("checks")?.let { a->List(a.length()){a.getString(it)} }.orEmpty())
+                protocolPolicy=p.optString("protocolPolicy"),checks=p.optJSONArray("checks")?.let { a->List(a.length()){a.getString(it)} }.orEmpty())
         }
         val sets=doc.list("sets").map { r ->
             Rules(r.getString("id"),r.getString("name"),R.drawable.i_waypoints,Action.entries.associateWith { action ->
@@ -214,14 +214,14 @@ internal class Vault(private val app: Application) {
                 val row=JSONObject().put("id",n.id).put("enabled",n.enabled).put("priority",n.priority)
                 if(privateStore && p!=null && !archive)return@map row
                 if(includeStored)row.put("name",n.name).put("needsAuth",n.needsAuth)
-                    .put("protocol",n.protocol).put("parameters",JSONObject(n.parameters))
+                    .put("protocol",n.protocol).put("familyID",n.familyID).put("transport",n.transport).put("parameters",JSONObject(n.parameters))
                 else row.put("filtered",p?.allowed(s,n,archive)==false)
                 row
             }))
         }
         val profiles=state.vpn.map { p ->
             JSONObject().put("id",p.id).put("name",p.name).put("type",p.type).put("route",p.route).put("privateRoute",p.privateRoute).put("lastNode",p.lastNode).put("all",p.all)
-                .put("description",p.description).put("icon",p.iconKey).put("checks",JSONArray(p.checks)).put("autoConnect",p.autoConnect).put("username",p.username).put("otp",p.otp)
+                .put("protocolPolicy",p.protocolPolicy).put("description",p.description).put("icon",p.iconKey).put("checks",JSONArray(p.checks)).put("autoConnect",p.autoConnect).put("username",p.username).put("otp",p.otp)
                 .put("sources",JSONArray(p.sources.map { source(it,p) }+p.archive.map { source(it,p,true) }))
         }
         val sets=(if(includeStored) state.sets else state.assignedRules()).map { r ->

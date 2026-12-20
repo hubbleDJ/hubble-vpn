@@ -1,4 +1,7 @@
 import AppKit
+import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 import Combine
 import SwiftUI
 import WebKit
@@ -189,6 +192,7 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnRoutingProfiles")
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnUpdate")
     config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnBrowser")
+    config.userContentController.addScriptMessageHandler(self, contentWorld: .page, name: "hvpnSourceQR")
     let view = DashboardWebView(frame: .zero, configuration: config)
     view.navigationDelegate = self
     view.uiDelegate = self
@@ -235,6 +239,36 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
                              replyHandler: @escaping (Any?, String?) -> Void) {
     guard message.frameInfo.isMainFrame, trusted(message.frameInfo.request.url) else {
       replyHandler(nil, "Запрос недоступен")
+      return
+    }
+    if message.name == "hvpnSourceQR", let window = message.webView?.window {
+      let panel = NSOpenPanel()
+      panel.allowedContentTypes = [.png, .jpeg, .heic]
+      panel.allowsMultipleSelection = false
+      panel.beginSheetModal(for: window) { result in
+        guard result == .OK, let url = panel.url else { replyHandler(nil, nil); return }
+        Task {
+          let value = await Task.detached(priority: .userInitiated) { () -> String? in
+            guard let file = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? file.close() }
+            guard let data = try? file.read(upToCount: 8_388_609), data.count <= 8_388_608,
+                  let source = CGImageSourceCreateWithData(data as CFData, nil),
+                  let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 1800
+                  ] as CFDictionary),
+                  let reader = CIDetector(ofType: CIDetectorTypeQRCode, context: nil,
+                                          options: [CIDetectorAccuracy: CIDetectorAccuracyHigh])
+            else { return nil }
+            let results = reader.features(in: CIImage(cgImage: image))
+            guard results.count == 1, let text = (results.first as? CIQRCodeFeature)?.messageString,
+                  !text.isEmpty, text.utf8.count <= 8192 else { return nil }
+            return text
+          }.value
+          replyHandler(value, value == nil ? "Не удалось прочитать QR-код" : nil)
+        }
+      }
       return
     }
     if message.name == "hvpnBrowser", let ticket = message.body as? [String: Any] {

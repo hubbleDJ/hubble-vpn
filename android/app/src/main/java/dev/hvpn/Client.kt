@@ -2,7 +2,7 @@ package dev.hvpn
 
 data class Server(val name: String, val latency: Int?, val error: String? = null,
                   val enabled: Boolean = true, val priority: Int = 0, val protocol: String = "VLESS",
-                  val parameters: Map<String, String> = emptyMap(), val id:String="", val needsAuth:Boolean=false)
+                  val parameters: Map<String, String> = emptyMap(), val id:String="", val needsAuth:Boolean=false,val familyID:String="",val transport:String="")
 
 data class Source(val name: String, val servers: List<Server>, val enabled: Boolean = true, val id:String="", val refreshable:Boolean=false,val pushed:Boolean=false,
                   val libraryId:String="",val filters:List<ServerFilter> = emptyList(),val host:String="") {
@@ -18,7 +18,7 @@ data class Profile(val id: String, val name: String, val icon: Int, val type: St
                    val server: String = "—", val maskedIp: String = "—", val duration: String = "—",
                    val received: String = "—", val sent: String = "—", val archive: List<Source> = emptyList(), val failed:Boolean=false, val all:Boolean=false,
                    val activeNodeId:String?=null,val checks:List<String> = emptyList(),
-                   val autoConnect:Boolean=false,val username:String="",val otp:Boolean=false,val privateRoute:String?=null,val lastNode:String?=null,val retrying:Boolean=false,val retryStage:String?=null, val stats:SessionStats=SessionStats(), val description:String="") {
+                   val autoConnect:Boolean=false,val username:String="",val otp:Boolean=false,val privateRoute:String?=null,val lastNode:String?=null,val retrying:Boolean=false,val retryStage:String?=null, val stats:SessionStats=SessionStats(), val description:String="",val protocolPolicy:String="") {
     val needsAuth get()=sources.any { it.enabled && it.servers.any { n->n.enabled && it.accepts(n) && n.needsAuth } }
     val direct get() = id == "general"
     val hasSelection get()=!direct && sources.firstOrNull()?.family=="Подписки"
@@ -65,7 +65,10 @@ data class Request(val command: Command, val profile: String? = null, val source
                    val server: Int? = null, val host: String? = null)
 data class Reply(val state: Snapshot, val result: String? = null, val error: String? = null,
                  val reports:List<org.json.JSONObject> = emptyList())
+class SourcePreview(val summary:String, val save:suspend (String)->Reply)
+
 interface Client {
+    suspend fun preview(text:String, uri:android.net.Uri?, subscription:Boolean, replaceId:String?, receive:(SourcePreview)->Unit):Reply=error("demo")
     suspend fun services(op:String,profile:String="",index:Int?=null):org.json.JSONObject? = null
     val demo: Boolean
     val selectionProgress:kotlinx.coroutines.flow.StateFlow<String>? get()=null

@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"net"
@@ -29,6 +30,9 @@ type Outbounds []json.RawMessage
 func (out Outbounds) Validate() error {
 	if len(out) == 0 || len(out) > 16 {
 		return core.ErrConfig
+	}
+	if _, ok := out.Remote(); ok {
+		return nil
 	}
 	aux := map[string]bool{}
 	var mainTag, dependency string
@@ -74,7 +78,9 @@ func (out Outbounds) Validate() error {
 		if field == "" {
 			endpoints = []any{settings}
 		}
-		if len(endpoints) == 0 {
+		// A candidate is one endpoint. Multiple servers inside one outbound
+		// would let the engine switch behind the profile selector.
+		if len(endpoints) != 1 {
 			return core.ErrConfig
 		}
 		for _, entry := range endpoints {
@@ -84,9 +90,16 @@ func (out Outbounds) Validate() error {
 			if host == "" || strings.ContainsAny(host, " /\\@?#\t\r\n") || port < 1 || port > 65535 || port != float64(int(port)) {
 				return core.ErrConfig
 			}
+			if m["protocol"] == "shadowsocks" {
+				method, _ := ep["method"].(string)
+				password, _ := ep["password"].(string)
+				if len(endpoints) != 1 || !validSS(method, password) {
+					return core.ErrConfig
+				}
+			}
 			if field == "vnext" {
 				users, _ := ep["users"].([]any)
-				if len(users) == 0 {
+				if len(users) != 1 {
 					return core.ErrConfig
 				}
 				for _, v := range users {
@@ -108,6 +121,33 @@ func (out Outbounds) Validate() error {
 		return core.ErrConfig
 	}
 	return nil
+}
+
+func validSS(method, password string) bool {
+	size := 32
+	switch strings.ToLower(method) {
+	case "aes-128-gcm", "aes-256-gcm", "aead_aes_128_gcm", "aead_aes_256_gcm", "chacha20-poly1305", "chacha20-ietf-poly1305", "aead_chacha20_poly1305", "xchacha20-poly1305", "xchacha20-ietf-poly1305", "aead_xchacha20_poly1305":
+		return password != ""
+	case "2022-blake3-aes-128-gcm":
+		size = 16
+	case "2022-blake3-aes-256-gcm":
+	case "2022-blake3-chacha20-poly1305":
+		if strings.Contains(password, ":") {
+			return false
+		}
+	default:
+		return false
+	}
+	if method != strings.ToLower(method) {
+		return false
+	}
+	for _, k := range strings.Split(password, ":") {
+		b, err := base64.StdEncoding.Strict().DecodeString(k)
+		if err != nil || len(b) != size {
+			return false
+		}
+	}
+	return true
 }
 
 // Hysteria2 uses the endpoint directly in settings. Limit imported JSON to
@@ -188,10 +228,12 @@ func safe(v any) bool {
 }
 
 type Driver struct {
-	RootCAs *x509.CertPool // nil uses platform trust
-	IPMode  string
-	Binary  string
-	Network func() (string, []string)
+	Credentials func(context.Context, core.Target) (string, string, error)
+	Uplink      core.Dialer
+	RootCAs     *x509.CertPool // nil uses platform trust
+	IPMode      string
+	Binary      string
+	Network     func() (string, []string)
 	// CheckAddress is a trusted TLS endpoint (host:port) supplied by the app.
 	CheckAddress string
 	Lookup       func(core.Target) (Outbounds, error)
@@ -269,6 +311,8 @@ func configured(out Outbounds, port uint16, user, password, mode string, network
 }
 
 func (d Driver) Probe(ctx context.Context, t core.Target) (time.Duration, error) {
+	// Do not even request credentials during a source-level diagnostic.
+	d.Credentials = nil
 	s, latency, err := d.start(ctx, t)
 	if err != nil {
 		return 0, err
@@ -284,7 +328,7 @@ func (d Driver) Open(ctx context.Context, t core.Target) (core.Session, error) {
 	return s, nil
 }
 
-func (d Driver) start(ctx context.Context, t core.Target) (*session, time.Duration, error) {
+func (d Driver) start(ctx context.Context, t core.Target) (core.Session, time.Duration, error) {
 	host, port, err := net.SplitHostPort(d.CheckAddress)
 	n, e := strconv.ParseUint(port, 10, 16)
 	if err != nil || e != nil || n == 0 || host == "" || d.Lookup == nil {
@@ -293,6 +337,36 @@ func (d Driver) start(ctx context.Context, t core.Target) (*session, time.Durati
 	out, err := d.Lookup(t)
 	if err != nil {
 		return nil, 0, core.ErrConfig
+	}
+	if r, ok := out.Remote(); ok {
+		if r.Protocol == "cstp" {
+			if d.Credentials == nil {
+				return nil, 0, core.ErrUnmeasured
+			}
+			user, password, err := d.Credentials(ctx, t)
+			if err != nil {
+				return nil, 0, core.ErrAuth
+			}
+			s, err := proxy.OpenCSTP(ctx, r, d.Uplink, d.RootCAs, user, password)
+			return s, 0, err
+		}
+		s, err := proxy.NewRemote(r, d.Uplink, d.RootCAs)
+		if err != nil {
+			return nil, 0, err
+		}
+		start := time.Now()
+		conn, err := s.DialContext(ctx, "tcp", d.CheckAddress)
+		if err != nil {
+			s.Close()
+			return nil, 0, err
+		}
+		defer conn.Close()
+		if tls.Client(conn, &tls.Config{ServerName: host, RootCAs: d.RootCAs, MinVersion: tls.VersionTLS12}).HandshakeContext(ctx) != nil {
+			s.Close()
+			return nil, 0, core.ErrTLS
+		}
+		elapsed := time.Since(start)
+		return openedRemote{s, elapsed}, elapsed, nil
 	}
 	// The child cannot inherit a Go listener. Use a fresh loopback port and
 	// per-process credentials; never reuse an unauthenticated listener.

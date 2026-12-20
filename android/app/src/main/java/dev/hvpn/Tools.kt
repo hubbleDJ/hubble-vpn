@@ -150,6 +150,7 @@ import androidx.compose.ui.input.pointer.pointerInput
             V(16)
             TransferControls(vm)
             V(16);NetworkControls(vm)
+            if(android.os.Build.VERSION.SDK_INT>=30)SystemVpnControl(vm)
             NotificationControl()
             if(vm.updates.release==null) {
                 V(20);Line();V(18)

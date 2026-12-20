@@ -74,7 +74,7 @@ type publication struct {
 	prefs       preferences
 }
 type commandData struct {
-	Name, URL                                                              string
+	Name, URL, Fingerprint                                                 string
 	Create                                                                 bool
 	refreshIDs                                                             map[string]bool
 	restore                                                                bool // Only the initial autoconnect pass may restore a saved subscription.
@@ -129,6 +129,9 @@ func (b *board) manage(ctx context.Context, op string, body any) (publication, s
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-IBS", b.program)
 	cmd.Env = []string{"HOME=" + filepath.Dir(b.dir), "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "LC_CTYPE=UTF-8"}
+	if exe, err := os.Executable(); err == nil && !strings.HasSuffix(exe, ".test") {
+		cmd.Env = append(cmd.Env, "HVPN_PARSER="+exe)
+	}
 	cmd.Stdin = bytes.NewReader(raw)
 	output, err := cmd.Output()
 	if err != nil || json.Unmarshal(output, &pub) != nil {
@@ -244,6 +247,14 @@ func (b *board) handle(r request) snapshot {
 		return failure("Служба запущена. Дождись обновления страницы.")
 	}
 	switch op {
+	case "preview-source":
+		b.mu.Unlock()
+		pub, msg := b.manage(b.ctx, op, r.Body)
+		b.mu.Lock()
+		if msg != "" {
+			return failure(msg)
+		}
+		return panelReply(200, pub.Result)
 	case "service-catalog":
 		return panelReply(200, object{"catalog": sitecheck.Current()})
 	case "refresh-services":

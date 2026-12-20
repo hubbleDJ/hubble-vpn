@@ -124,12 +124,12 @@ import androidx.compose.ui.unit.*
                     if(!tv) I(R.drawable.i_chevronright,if(n.error!=null) Bad else Muted,13)
                     H(5)
                     Column(Modifier.weight(1f)) {
-                        T(n.name,14,Ink,500); if(!tv) T(n.protocol,11,Muted)
+                        T(n.name,14,Ink,500); if(!tv) T(listOf(n.protocol,n.transport).filter{it.isNotEmpty()}.joinToString(" · "),11,Muted)
                     }
                     if(tv) T(n.protocol,14,Muted,mod=Modifier.weight(1f))
                     if(step) Priority(n,i,true)
                     Box(Modifier.width(if(tv) 120.dp else 77.dp),contentAlignment=Alignment.CenterEnd) {
-                        T(if(!s.accepts(n)) "Исключён" else if(n.error!=null) "Ошибка" else n.latency.ms(),13,if(n.error!=null) Bad else Secondary)
+                        T(if(!p.permits(n)) "Запрещён" else if(!s.accepts(n)) "Исключён" else if(n.error!=null) "Ошибка" else n.latency.ms(),13,if(n.error!=null) Bad else Secondary)
                     }
                     if(wide && step && s.accepts(n)) Tool(R.drawable.i_activity,"Пинг ${n.name}",Accent){vm.command(Command.PING,p,source,i)}
                     if(!s.accepts(n))H(48) else if(tv){H(19);SwitchTrack(n.enabled);H(7)} else Toggle(n.enabled,n.name){vm.updateNode(i,n.copy(enabled=!n.enabled))}

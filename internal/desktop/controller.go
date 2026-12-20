@@ -119,6 +119,11 @@ func (a *controller) apply(live bool) string {
 		item := row{ID: p.ID, Name: label(c.ProfileName(p.ID)), Rules: len(p.Rules), Auto: p.AutoConnect, Kind: "Xray"}
 		item.SavedLogin, item.OTP = c.LoginHint(p.ID)
 		for _, n := range p.Nodes {
+			if n.Family == "cstp" {
+				item.NeedsLogin = true
+				item.Kind = "Cisco CSTP"
+				item.Auto = false
+			}
 			switch n.Protocol {
 			case "ssh":
 				item.Kind = "SSH"
@@ -167,6 +172,8 @@ func describe(reason string) string {
 	switch reason {
 	case "":
 		return ""
+	case core.ErrPolicy.Error():
+		return "Нет доступных серверов среди разрешённых протоколов. Проверь настройки профиля."
 	case core.ErrNoServers.Error():
 		return "Ни один сервер не прошёл проверку подключения."
 	case core.ErrLatency.Error():

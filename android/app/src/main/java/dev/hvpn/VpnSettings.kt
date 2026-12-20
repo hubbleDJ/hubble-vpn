@@ -40,16 +40,17 @@ import androidx.compose.ui.window.SecureFlagPolicy
     val profile=vm.data.profiles.firstOrNull { it.id==request.profile } ?: return
     var user by remember { mutableStateOf(profile.username) }
     var pass by remember { mutableStateOf("") }
+    val gateway=profile.sources.flatMap{it.servers}.firstOrNull{it.familyID=="cstp"}?.name
     val dismiss={ vm.loginRequest=null }
     HubbleDialog(onDismissRequest=dismiss,securePolicy=SecureFlagPolicy.SecureOn,
-        title={T("OpenVPN · "+profile.name,19)},text={
+        title={T(if(gateway==null)"OpenVPN · "+profile.name else "Cisco CSTP · "+gateway,19)},text={
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Entry("Логин",user){user=it}
                 Entry(if(profile.otp)"Одноразовый код" else "Пароль",pass,secret=true){pass=it}
                 V(10);T("Пароль и код используются только для этого входа.",13,Muted)
             }
         },confirmButton={Btn("Войти",primary=true,enabled=user.isNotBlank()&&pass.isNotEmpty()&&(!profile.otp||pass.matches(Regex("[0-9]{6,8}")))){
-            vm.authenticate(request,user.trim(),pass)
+            vm.authenticate(request,user.trim()+(gateway?.let{"@"+it} ?: ""),pass)
         }},dismissButton={Btn("Отмена",click=dismiss)})
 }
 
@@ -183,4 +184,64 @@ internal fun validSite(site:String):Boolean=runCatching {
         SelectionContainer { T(key,13,Accent,mono=true) }
         V(12)
     }
+}
+
+@android.annotation.TargetApi(30)
+@Composable internal fun SystemVpnControl(vm:ScreenModel) {
+    val ctx=androidx.compose.ui.platform.LocalContext.current
+    if(!ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_IPSEC_TUNNELS))return
+    val service=ctx.getSystemService(android.net.VpnManager::class.java) ?: return
+    var visible by remember { mutableStateOf(false) }
+    Btn("Системный IKEv2/IPsec",R.drawable.i_settings,Modifier.fillMaxWidth()) { visible=true }
+    if(!visible)return
+    var host by remember { mutableStateOf("") }
+    var identity by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var waiting by remember { mutableStateOf(false) }
+    val busy=vm.data.running || vm.request!=null
+    fun start(){
+        if(vm.data.running || vm.request!=null){note="Сначала останови маршрутизацию Hubble.";return}
+        try {
+            if(android.os.Build.VERSION.SDK_INT>=33)service.startProvisionedVpnProfileSession()
+            else @Suppress("DEPRECATION") service.startProvisionedVpnProfile()
+            note="Запрос отправлен. Состояние подключения смотри в настройках VPN Android."
+        }catch(_:Exception){note="Android не запустил подключение. Проверь разрешение и параметры VPN."}
+    }
+    val permission=androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) {
+        waiting=false
+        if(it.resultCode==android.app.Activity.RESULT_OK)start()
+        else note="Нет разрешения Android на подключение."
+    }
+    HubbleDialog(onDismissRequest={visible=false},securePolicy=SecureFlagPolicy.SecureOn,
+        title={T("Системный IKEv2/IPsec",19)},text={
+            Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                T("Android сохранит один системный профиль Hubble. Новый заменит предыдущий. Подключение займёт системный VPN и заменит текущий туннель. Правила Hubble и автоматический резерв здесь не действуют.",14,Secondary)
+                if(busy)T("Сначала останови маршрутизацию Hubble.",14,Secondary)
+                Entry("Сервер · имя из сертификата",host){host=it}
+                Entry("Идентификатор клиента",identity){identity=it}
+                Entry("Логин EAP-MSCHAPv2",user){user=it}
+                Entry("Пароль",secret=true,value=secret){secret=it}
+                T("Сертификат сервера должен быть доверенным для Android.",13,Secondary)
+                Btn("Запустить сохранённый",enabled=!busy && !waiting){start()}
+                Btn("Остановить IKEv2",enabled=!busy && !waiting){
+                    note=try{service.stopProvisionedVpnProfile();"Запрошена остановка IKEv2."}
+                    catch(_:Exception){"Не удалось остановить IKEv2."}
+                }
+                if(note.isNotBlank())T(note,14)
+            }
+        },confirmButton={Btn("Сохранить и запустить",primary=true,
+            enabled=!busy && !waiting && listOf(host,identity,user,secret).all{it.isNotBlank()}){
+            try {
+                val server=java.net.IDN.toASCII(host.trim(),java.net.IDN.USE_STD3_ASCII_RULES)
+                val profile=android.net.Ikev2VpnProfile.Builder(server,identity.trim())
+                    .setAuthUsernamePassword(user,secret,null).build()
+                val intent=service.provisionVpnProfile(profile)
+                if(intent==null)start() else {waiting=true;permission.launch(intent)}
+            }catch(_:Exception){waiting=false;note="Не удалось создать системный профиль. Проверь сервер и параметры входа."}
+            finally{secret=""}
+        }},dismissButton={Btn("Закрыть"){visible=false}})
 }
