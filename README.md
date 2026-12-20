@@ -7,7 +7,7 @@ VPN-клиент для macOS, Android и Android TV. Можно подключ�
 | Платформа | Установщик | Требования |
 | --- | --- | --- |
 | macOS | [PKG](https://github.com/hubbleDJ/hubble-vpn/releases/latest/download/Hubble-VPN-macOS-arm64.pkg) | Apple Silicon, macOS 14 или новее |
-| Android и Android TV | [APK](https://github.com/hubbleDJ/hubble-vpn/releases/latest/download/Hubble-VPN-Android-arm64.apk) | Android 9 или новее, ARM64 |
+| Android и Android TV | [APK](https://github.com/hubbleDJ/hubble-vpn/releases/latest/download/Hubble-VPN-Android-arm64.apk) | Android 9 или новее, ARMv7 и ARM64 |
 
 Первая версия со встроенными обновлениями — 0.4.0. Её нужно один раз установить вручную. На Mac пакет устанавливает системную службу. У него нет сертификата Developer ID Installer и нотариального заверения Apple, поэтому macOS может заблокировать установку. Для установки APK Android может запросить разрешение на установку из выбранного источника.
 

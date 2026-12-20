@@ -7,6 +7,8 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import struct
+import zipfile
 import subprocess
 import tempfile
 
@@ -40,6 +42,31 @@ def manifest(mac, android):
     return payload + b"\n" + base64.b64encode(signature) + b"\n"
 
 
+def verify_android_abis(apk):
+    """Reject missing ABI slices and mislabeled executables before signing an update."""
+    expected = {"armeabi-v7a": (1, 40), "arm64-v8a": (2, 183)}  # ELF class, e_machine
+    engines = {"libhvpn.so", "libopenvpn.so"}
+    included = {abi: set() for abi in expected}
+    with zipfile.ZipFile(apk) as archive:
+        for info in archive.infolist():
+            if not info.filename.startswith("lib/") or info.is_dir():
+                continue
+            _, abi, name = info.filename.split("/", 2)
+            if abi not in expected or name in included[abi]:
+                raise SystemExit(f"Unexpected or duplicate APK entry: {info.filename}")
+            included[abi].add(name)
+            elf_class, machine = expected[abi]
+            with archive.open(info) as binary:
+                header = binary.read(64)
+            # Android loads our PIEs via ProcessBuilder. JNI libraries can have e_entry=0.
+            if (len(header) != 64 or header[:6] != b"\x7fELF" + bytes([elf_class, 1])
+                    or struct.unpack_from("<HH", header, 16) != (3, machine)
+                    or name in engines and not any(header[24:28 if elf_class == 1 else 32])):
+                raise SystemExit(f"Invalid Android ELF: {info.filename}")
+    if not engines <= included["arm64-v8a"] or included["arm64-v8a"] != included["armeabi-v7a"]:
+        raise SystemExit("Live APK must include both engines and matching JNI libraries for ARMv7 and ARM64")
+
+
 def main():
     identity()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", VERSION) or not 1 <= int(BUILD) <= 2100000000:
@@ -62,6 +89,7 @@ def main():
     tools = max((x for x in (sdk / "build-tools").iterdir() if (x/"apksigner").is_file()),
                 key=lambda x: tuple(int(n) for n in re.findall(r"\d+", x.name)))
     subprocess.run([tools / "apksigner", "verify", apk], check=True)
+    verify_android_abis(apk)
     badging = subprocess.check_output([tools / "aapt2", "dump", "badging", apk], text=True)
     if (f"package: name='dev.hvpn' versionCode='{BUILD}' versionName='{VERSION}'" not in badging
             or "application-debuggable" in badging):

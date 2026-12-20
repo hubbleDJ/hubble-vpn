@@ -1,6 +1,6 @@
 # Hvpn Live для Android и macOS
 
-Сверка пользовательских сценариев Android Live с macOS. [Отладочный APK для ARM64](../dist/Hvpn-Android-arm64-debug.apk) предназначен для Android 9 и новее. Настройка и сборка описаны в [README](README.md).
+Сверка пользовательских сценариев Android Live с macOS. Универсальный отладочный APK для ARMv7 и ARM64 предназначен для Android 9 и новее. Настройка и сборка описаны в [README](README.md).
 
 ## Сценарии
 

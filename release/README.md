@@ -15,7 +15,7 @@ sh macos/scripts/build.sh
 python3 -B release/prepare.py
 ```
 
-5. Для публикации создайте GitHub Release в `hubbleDJ/hubble-vpn` с тегом `v<версия>` на проверенном коммите. Сначала прикрепите все три файла к черновику, затем опубликуйте его как Latest. Имена файлов менять нельзя.
+5. Для публикации создайте GitHub Release в `hubbleDJ/hubble-vpn` с тегом `v<версия>` на проверенном коммите. Сначала прикрепите все три файла к черновику, затем опубликуйте его как Latest. Имена файлов менять нельзя. Универсальный APK для ARMv7 и ARM64 сохраняет имя `Hubble-VPN-Android-arm64.apk` для обновления уже установленных клиентов. Перед подписанием скрипт проверяет наличие обоих движков, архитектуру ELF и совпадение состава нативных библиотек для обеих платформ.
 
 Не включайте в релиз хранилища профилей, экспортированные архивы, локальные журналы или образы эмулятора. Для проверки готового релиза на Mac скомпилируйте `macos/Tests/UpdateCheck.swift` вместе с `macos/App/Updates.swift` и передайте путь к каталогу подготовленной версии и флаг `--online`. Тест не запускает установку.
 
@@ -31,7 +31,7 @@ python3 -B release/prepare.py
 
 ```sh
 xcrun swiftc -swift-version 5 -parse-as-library macos/App/Updates.swift macos/Tests/ResumeCheck.swift -o build/ResumeCheck
-build/ResumeCheck dist/v0.4.4 --online
+build/ResumeCheck dist/v0.4.5 --online
 (cd android && ./gradlew :app:testLiveDebugUnitTest --tests dev.hvpn.UpdateDownloadTest)
 ```
 

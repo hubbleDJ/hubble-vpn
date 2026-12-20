@@ -3,6 +3,7 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose' version '2.3.21'
 }
 
+def liveAbis = ['arm64-v8a': 'Arm64', 'armeabi-v7a': 'ArmV7']
 def channel = new Properties()
 rootProject.file('../release/channel.properties').withInputStream { channel.load(it) }
 
@@ -31,7 +32,7 @@ android {
             dimension 'backend'
             // Compose ships JNI helpers for other ABIs. Those devices must
             // not install Live until we can also supply a matching engine.
-            ndk { abiFilters 'arm64-v8a' }
+            ndk { abiFilters.addAll(liveAbis.keySet()) }
             resValue 'string', 'app_name', 'Hvpn'
         }
         demo {
@@ -72,25 +73,30 @@ android {
         keepDebugSymbols += ['**/libhvpn.so','**/libopenvpn.so']
     }
 }
-def buildCore = tasks.register('buildHvpnCore', Exec) {
-    workingDir rootProject.file('engine')
-    def outFile = nativeOutput.get().file('arm64-v8a/libhvpn.so').asFile
-    inputs.files(fileTree(rootProject.file('engine')) { include '*.go','go.mod','go.sum' })
-    inputs.files(fileTree(rootProject.file('..')) {
-        include 'core/*.go', 'internal/links/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
-                'catalog/*.go','release/channel.go','release/channel.properties','go.mod','go.sum'
-    })
-    outputs.file(outFile)
-    environment 'CGO_ENABLED', '0'
-    environment 'GOOS', 'android'
-    environment 'GOARCH', 'arm64'
-    commandLine 'go','build','-mod=readonly','-trimpath','-ldflags=-s -w','-o',outFile,'.'
-}
-def buildOpenVPN = tasks.register('buildOpenVPN', Exec) {
-    workingDir rootProject.projectDir
-    inputs.file(rootProject.file('native/build-openvpn.sh'))
-    outputs.file(layout.buildDirectory.file('generated/openvpn/arm64-v8a/libopenvpn.so'))
-    commandLine 'sh','native/build-openvpn.sh'
+def buildCore = tasks.register('buildHvpnCore')
+def buildOpenVPN = tasks.register('buildOpenVPN')
+liveAbis.each { abi, suffix ->
+    def engine = tasks.register("buildHvpnCore${suffix}", Exec) {
+        workingDir rootProject.projectDir
+        inputs.files(rootProject.file('native/toolchain.sh'), rootProject.file('native/build-core.sh'))
+        inputs.files(fileTree(rootProject.file('engine')) { include '*.go','go.mod','go.sum' })
+        inputs.files(fileTree(rootProject.file('..')) {
+            include 'core/*.go', 'internal/links/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
+                    'catalog/*.go','release/channel.go','release/channel.properties','go.mod','go.sum'
+        })
+        inputs.property('abi', abi)
+        outputs.file(nativeOutput.get().file("${abi}/libhvpn.so"))
+        commandLine 'sh', 'native/build-core.sh', abi
+    }
+    def openvpn = tasks.register("buildOpenVPN${suffix}", Exec) {
+        workingDir rootProject.projectDir
+        inputs.files(rootProject.file('native/toolchain.sh'), rootProject.file('native/build-openvpn.sh'))
+        inputs.property('abi', abi)
+        outputs.file(layout.buildDirectory.file("generated/openvpn/${abi}/libopenvpn.so"))
+        commandLine 'sh', 'native/build-openvpn.sh', abi
+    }
+    buildCore.configure { dependsOn(engine) }
+    buildOpenVPN.configure { dependsOn(openvpn) }
 }
 tasks.configureEach {
     if (name.startsWith('mergeLive') && name.endsWith('JniLibFolders')) dependsOn(buildCore,buildOpenVPN)
