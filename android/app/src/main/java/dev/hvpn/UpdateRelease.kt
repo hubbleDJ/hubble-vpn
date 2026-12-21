@@ -8,7 +8,19 @@ import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 
-internal class InvalidUpdate : Exception()
+internal enum class UpdateIssue(val message:String) {
+    MANIFEST("Не удалось проверить данные о версии или их подпись."),
+    RESPONSE("GitHub вернул неожиданный ответ при загрузке. Повтори попытку."),
+    SIZE("Размер APK не совпадает с указанным в релизе. Скачай файл заново."),
+    DIGEST("Контрольная сумма APK не совпала. Скачай файл заново."),
+    ARCHIVE("Android не смог прочитать APK. Скачай файл заново."),
+    PACKAGE("Этот APK предназначен для другого приложения."),
+    VERSION("Версия APK не соответствует обновлению. Проверь обновления заново."),
+    CERTIFICATE("Android не предоставил сертификат подписи. Установка отменена."),
+    SIGNER("Сертификат APK отличается от установленной версии. Установка отменена.")
+}
+
+internal class InvalidUpdate(val issue:UpdateIssue) : Exception(issue.message)
 
 internal data class UpdateRelease(val version:String, val build:Int, val size:Long, val digest:String) {
     val url get() = BASE+"download/v$version/Hubble-VPN-Android-arm64.apk"
@@ -37,7 +49,7 @@ internal data class UpdateRelease(val version:String, val build:Int, val size:Lo
                 require(code in 1..2100000000 && size in 1L..134217728L)
                 require(fields[6].matches(Regex("[a-f0-9]{64}")))
                 return UpdateRelease(fields[1],code,size,fields[6])
-            } catch(_:Exception) { throw InvalidUpdate() }
+            } catch(_:Exception) { throw InvalidUpdate(UpdateIssue.MANIFEST) }
         }
     }
 
@@ -50,13 +62,14 @@ internal data class UpdateRelease(val version:String, val build:Int, val size:Lo
             val n=input.read(buf)
             if(n<0)break
             received+=n
-            if(received>size)throw InvalidUpdate()
+            if(received>size)throw InvalidUpdate(UpdateIssue.SIZE)
             hash.update(buf,0,n)
             output?.write(buf,0,n)
             val next=(received*100/size).toInt()
             if(percent!=next) { percent=next;progress(next) }
         }
-        if(received!=size || hash.digest().joinToString("") { "%02x".format(it) }!=digest)
-            throw InvalidUpdate()
+        if(received!=size)throw InvalidUpdate(UpdateIssue.SIZE)
+        if(hash.digest().joinToString("") { "%02x".format(it) }!=digest)
+            throw InvalidUpdate(UpdateIssue.DIGEST)
     }
 }

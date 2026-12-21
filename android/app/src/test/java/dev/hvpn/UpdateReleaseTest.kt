@@ -31,14 +31,16 @@ class UpdateReleaseTest {
         release.verify(content.inputStream(),out)
         assertArrayEquals(content,out.toByteArray())
         for(bytes in listOf(content.drop(1).toByteArray(),content+1.toByte(),content.reversedArray())) {
-            assertThrows(InvalidUpdate::class.java) { release.verify(bytes.inputStream()) }
+            val rejected=assertThrows(InvalidUpdate::class.java) { release.verify(bytes.inputStream()) }
+            assertEquals(if(bytes.size==content.size) UpdateIssue.DIGEST else UpdateIssue.SIZE,rejected.issue)
         }
     }
 
     @Test fun rejectsForgeryAndMalformedMetadata() {
         val bad=signed().decodeToString().replace("|35|","|45|").toByteArray()
         for(data in listOf(bad,signed("../other"),signed(size=0),signed(size=Int.MAX_VALUE),ByteArray(4097))) {
-            assertThrows(InvalidUpdate::class.java) { UpdateRelease.parse(data,key) }
+            val rejected=assertThrows(InvalidUpdate::class.java) { UpdateRelease.parse(data,key) }
+            assertEquals(UpdateIssue.MANIFEST,rejected.issue)
         }
         assertThrows(InvalidUpdate::class.java) { UpdateRelease.parse(signed(),UpdateReleaseTest().key) }
     }

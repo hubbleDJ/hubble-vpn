@@ -61,7 +61,7 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
             catch(e:Exception) {
                 failed=true
                 note=when(e) {
-                    is InvalidUpdate -> "Файл или подпись не прошли проверку. Установка отменена."
+                    is InvalidUpdate -> e.issue.message
                     is DownloadInterrupted -> if(progress>0) "Загрузка прервалась. Нажми «Скачать», чтобы продолжить." else "Не удалось скачать APK. Проверь подключение и повтори."
                     is FileNotFoundException -> "Релиз не найден. Повтори проверку позже."
                     is android.content.ActivityNotFoundException,is SecurityException ->
@@ -84,7 +84,7 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
                     while(true) {
                         val n=input.read(buffer)
                         if(n<0)break
-                        if(bytes.size()+n>4096)throw InvalidUpdate()
+                        if(bytes.size()+n>4096)throw InvalidUpdate(UpdateIssue.MANIFEST)
                         bytes.write(buffer,0,n)
                     }
                     UpdateRelease.parse(bytes.toByteArray(),BuildConfig.UPDATE_PUBLIC_KEY)
@@ -102,16 +102,12 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
         }
     }
 
-    @Suppress("DEPRECATION")
     private fun checkPackage(file:File,target:UpdateRelease) {
         val pm=app.packageManager
-        val archive=pm.getPackageArchiveInfo(file.path,PackageManager.GET_SIGNING_CERTIFICATES)
-            ?:throw InvalidUpdate()
+        val archive=readUpdatePackage(pm,file)
+        @Suppress("DEPRECATION")
         val local=pm.getPackageInfo(app.packageName,PackageManager.GET_SIGNING_CERTIFICATES)
-        val current=local.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-        if(archive.packageName!=app.packageName || archive.longVersionCode!=target.build.toLong() ||
-            archive.versionName!=target.version || archive.longVersionCode<=local.longVersionCode ||
-            current.isEmpty() || current!=archive.signingInfo?.apkContentsSigners?.toSet())throw InvalidUpdate()
+        verifyUpdatePackage(archive,local,target)
     }
 
     fun download() {
@@ -153,7 +149,7 @@ internal class AppUpdates(private val app:Application,private val scope:Coroutin
             }
             ready=false
             withContext(Dispatchers.IO) {
-                if(!apk.isFile)throw InvalidUpdate()
+                if(!apk.isFile)throw InvalidUpdate(UpdateIssue.ARCHIVE)
                 apk.inputStream().use { target.verify(it) }
                 checkPackage(apk,target)
             }

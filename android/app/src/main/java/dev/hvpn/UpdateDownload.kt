@@ -20,7 +20,7 @@ internal fun githubConnection(address:String, offset:Long=0,
     var url=URL(address)
     repeat(5) {
         if(url.protocol!="https" || url.host !in setOf("github.com","release-assets.githubusercontent.com",
-                "objects.githubusercontent.com") || url.userInfo!=null || url.port !in setOf(-1,443))throw InvalidUpdate()
+                "objects.githubusercontent.com") || url.userInfo!=null || url.port !in setOf(-1,443))throw InvalidUpdate(UpdateIssue.RESPONSE)
         val connection=open(url)
         try {
             connection.instanceFollowRedirects=false
@@ -30,7 +30,7 @@ internal fun githubConnection(address:String, offset:Long=0,
             connection.setRequestProperty("Accept-Encoding","identity")
             if(offset>0)connection.setRequestProperty("Range","bytes=$offset-")
             when(connection.responseCode) {
-                301,302,303,307,308 -> url=URL(url,connection.getHeaderField("Location") ?: throw InvalidUpdate())
+                301,302,303,307,308 -> url=URL(url,connection.getHeaderField("Location") ?: throw InvalidUpdate(UpdateIssue.RESPONSE))
                 else -> return connection
             }
         } catch(e:Exception) {
@@ -39,7 +39,7 @@ internal fun githubConnection(address:String, offset:Long=0,
         }
         connection.disconnect()
     }
-    throw InvalidUpdate()
+    throw InvalidUpdate(UpdateIssue.RESPONSE)
 }
 
 internal class DownloadInterrupted(cause:IOException):IOException(cause)
@@ -91,7 +91,7 @@ internal class UpdateDownload(
                     file.setLength(0)
                     throw e
                 } catch(e:ResetPartial) {
-                    if(offset==0L || reset)throw InvalidUpdate()
+                    if(offset==0L || reset)throw InvalidUpdate(UpdateIssue.RESPONSE)
                     file.setLength(0)
                     reset=true
                 } catch(e:DownloadInterrupted) {
@@ -116,7 +116,7 @@ internal class UpdateDownload(
             when(status) {
                 200 -> {
                     // Range ignored. Only a complete new representation may replace the prefix.
-                    if(connection.getHeaderField("Content-Range")!=null)throw InvalidUpdate()
+                    if(connection.getHeaderField("Content-Range")!=null)throw InvalidUpdate(UpdateIssue.RESPONSE)
                 }
                 206 -> {
                     val expected="bytes $offset-"+(target.size-1)+"/"+target.size
@@ -129,8 +129,8 @@ internal class UpdateDownload(
             }
             val start=if(status==206)offset else 0L
             val encoding=connection.contentEncoding
-            if(encoding!=null && !encoding.equals("identity",true) ||
-                connection.contentLengthLong>target.size-start)throw InvalidUpdate()
+            if(encoding!=null && !encoding.equals("identity",true))throw InvalidUpdate(UpdateIssue.RESPONSE)
+            if(connection.contentLengthLong>target.size-start)throw InvalidUpdate(UpdateIssue.SIZE)
             network { connection.inputStream }.use { stream ->
                 if(start!=offset) {
                     file.setLength(0)
@@ -144,14 +144,14 @@ internal class UpdateDownload(
                     context.ensureActive()
                     val n=network { stream.read(buffer) }
                     if(n<0)throw DownloadInterrupted(IOException("Incomplete update"))
-                    if(position+n>target.size)throw InvalidUpdate()
+                    if(position+n>target.size)throw InvalidUpdate(UpdateIssue.SIZE)
                     file.write(buffer,0,n)
                     val before=percent(position)
                     position+=n
                     if(percent(position)!=before)report(percent(position),0)
                 }
                 if(network { stream.read() }!=-1) {
-                    throw InvalidUpdate()
+                    throw InvalidUpdate(UpdateIssue.SIZE)
                 }
             }
         } finally { connection.disconnect() }
