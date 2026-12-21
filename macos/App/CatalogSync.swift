@@ -91,6 +91,7 @@ struct SyncPlan: Codable {
         let pins = plans.filter { $0.value.publishes }.map(\.key)
         if source == nil && pins.isEmpty { return }
         var failed = false
+        var pairingMismatch = false
         do {
           let pipe = try NearbyPipe(directory: dir, action: source == nil ? "publish" : "pull",
                                      target: "", pin: source ?? "", pins: pins,
@@ -100,6 +101,7 @@ struct SyncPlan: Codable {
           let event = try await Task.detached { try pipe.next() }.value
           try Task.checkCancellation()
           if let source {
+            pairingMismatch = event.reason == "mismatch"
             try await pull(pipe, event, source, store)
           } else if event.event != "idle" {
             try await publish(pipe, event, store)
@@ -107,7 +109,9 @@ struct SyncPlan: Codable {
         } catch {
           if Task.isCancelled { return }
           failed = true
-          if let source { status[source] = "Повтор через минуту" }
+          if let source {
+            status[source] = pairingMismatch ? "Проверь ключ. Для перепривязки начни ручную передачу." : "Повтор через минуту"
+          }
           else { for pin in pins where status[pin] == nil { status[pin] = "Ожидание сети" } }
         }
         let delay = source != nil ? (failed ? 60 : 45) : (failed ? 3 : 0)

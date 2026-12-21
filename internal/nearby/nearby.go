@@ -21,10 +21,14 @@ import (
 const port = 47852
 const maxSize = (192 << 20) + 49
 const qrPrefix = "hvpn:lan:1/"
+const savedTransfer = "hvpn-nearby-saved/1"
 
 type params struct {
 	Op, Dir, Name, Local, Target, Pin, Digest string
 	Pins                                      []string
+	// Local session state only. Neither field is accepted from the wire or IPC.
+	replacePin string
+	retryFrom  string
 }
 type event map[string]any
 type pipe struct {
@@ -42,10 +46,11 @@ func (p pipe) read(value any) error {
 func (p pipe) send(value any) error { return json.NewEncoder(p.Writer).Encode(value) }
 
 var (
-	invalid   = errors.New("invalid")
-	mismatch  = errors.New("mismatch")
-	rejected  = errors.New("rejected")
-	noNetwork = errors.New("network")
+	invalid       = errors.New("invalid")
+	mismatch      = errors.New("mismatch")
+	rejected      = errors.New("rejected")
+	pairingFailed = errors.New("pairing")
+	noNetwork     = errors.New("network")
 )
 
 func private(ip netip.Addr) bool { return ip.Is4() && ip.IsPrivate() }
@@ -140,9 +145,23 @@ func (p pipe) run(q params) error {
 		}
 		if q.Pin != "" {
 			finder := lookup{local, port, self}
-			return finder.connect(q.Dir, pin, ap, func(c net.Conn, actual netip.AddrPort) error {
+			var last netip.AddrPort
+			err = finder.connect(q.Dir, pin, ap, func(c net.Conn, actual netip.AddrPort) error {
+				last = actual
 				return p.exchange(q, c, cert, actual.String(), pin, "")
 			})
+			// Let discovery find the original peer first if its old IP was reused.
+			var changed keyChange
+			if !errors.As(err, &changed) {
+				return err
+			}
+			if err = p.offerReplacement(q.Dir, pin, changed.pin); err != nil {
+				return err
+			}
+			// A separate connection pinned to the exact candidate. No discovery,
+			// fallback to an unpinned address, or reuse of the failed session.
+			q.replacePin = pin
+			ap, pin = last, changed.pin
 		}
 		dial := net.Dialer{Timeout: 9 * time.Second, LocalAddr: &net.TCPAddr{IP: ip}}
 		c, e := dial.Dial("tcp4", ap.String())
@@ -169,28 +188,41 @@ func (p pipe) run(q params) error {
 		pins = append(pins, d.Pin)
 	}
 	stop := (lookup{local, port, self}).respond(q.Dir, pins, listener.Addr().(*net.TCPAddr).AddrPort().Port())
+	defer stop()
 	addr := listener.Addr().String()
 	if err = p.send(event{"event": "ready", "address": addr, "qr": qrPrefix + addr + "/" + self + "/" + ticket}); err != nil {
 		return err
 	}
 	listener.SetDeadline(time.Now().Add(3 * time.Minute))
-	c, err := listener.AcceptTCP()
-	stop()
-	if err != nil {
-		return err
+	for {
+		c, err := listener.AcceptTCP()
+		if err != nil {
+			return err
+		}
+		remote := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
+		if !private(remote) {
+			c.Close()
+			return invalid
+		}
+		address := netip.AddrPortFrom(remote, port).String()
+		err = p.exchange(q, c, cert, address, "", ticket)
+		c.Close()
+		if !errors.Is(err, retryPairing) {
+			return err
+		}
+		// Keep the same address and original invitation deadline. A rejected
+		// handshake grants no privileges to the next connection.
+		q.retryFrom = address
+		if err = p.send(event{"event": "awaitPairing"}); err != nil {
+			return err
+		}
 	}
-	listener.Close()
-	defer c.Close()
-	remote := c.RemoteAddr().(*net.TCPAddr).AddrPort().Addr().Unmap()
-	if !private(remote) {
-		return invalid
-	}
-	return p.exchange(q, c, cert, netip.AddrPortFrom(remote, port).String(), "", ticket)
 }
 
 type hello struct {
 	Version      int
 	Name, Ticket string
+	Rebind       bool `json:",omitempty"`
 }
 type decision struct{ Allow, Remember bool }
 type header struct{ Size int64 }
@@ -207,7 +239,11 @@ func (p pipe) exchange(q params, c net.Conn, cert tls.Certificate, address, pin,
 			if len(s.PeerCertificates) != 1 {
 				return mismatch
 			}
-			if pin != "" && fingerprint(s.PeerCertificates[0]) != pin {
+			actual := fingerprint(s.PeerCertificates[0])
+			if pin != "" && actual != pin {
+				if sending && q.Pin == pin && q.replacePin == "" && ticket == "" && actual != fingerprint(cert.Leaf) {
+					return keyChange{actual}
+				}
 				return mismatch
 			}
 			return nil
@@ -215,11 +251,25 @@ func (p pipe) exchange(q params, c net.Conn, cert tls.Certificate, address, pin,
 	c.SetDeadline(time.Now().Add(12 * time.Second))
 	var conn *tls.Conn
 	if sending {
+		if q.Pin != "" && q.replacePin == "" {
+			config.NextProtos = []string{savedTransfer}
+		}
 		conn = tls.Client(c, config)
 	} else {
+		config.NextProtos = []string{savedTransfer}
 		conn = tls.Server(c, config)
 	}
 	if err := conn.Handshake(); err != nil {
+		// The receiver cannot know which key the sender expected. Only offer
+		// another attempt on a remote TLS rejection of a saved-device transfer.
+		var op *net.OpError
+		if !sending && errors.As(err, &op) && op.Op == "remote error" {
+			if conn.ConnectionState().NegotiatedProtocol == savedTransfer {
+				return retryPairing
+			}
+			// Older senders and QR attempts do not identify a saved peer.
+			return pairingFailed
+		}
 		return handshakeError{err}
 	}
 	defer conn.Close()
@@ -234,7 +284,7 @@ func (p pipe) exchange(q params, c net.Conn, cert tls.Certificate, address, pin,
 	}
 	code := fmt.Sprintf("%06d", binary.BigEndian.Uint64(secret)%1000000)
 	wire := pipe{bufio.NewReader(conn), conn}
-	mine := hello{Version: 1, Name: label(q.Name)}
+	mine := hello{Version: 1, Name: label(q.Name), Rebind: q.replacePin != ""}
 	var other hello
 	if sending {
 		mine.Ticket = ticket
@@ -261,13 +311,22 @@ func (p pipe) exchange(q params, c net.Conn, cert tls.Certificate, address, pin,
 	if known {
 		d.Name = old.Name
 	}
+	if q.replacePin != "" && (known || remotePin != pin || !canReplace(q.Dir, q.replacePin, remotePin)) {
+		return mismatch
+	}
+	// The sender cannot turn a normal invitation into a re-pair prompt.
+	// This hint never authenticates a peer. Both users must compare the code.
+	rebind := mine.Rebind || (!sending && other.Rebind && other.Ticket == "" && q.retryFrom == address)
 	c.SetDeadline(time.Now().Add(2 * time.Minute))
-	if err = p.send(event{"event": "peer", "name": d.Name, "code": code, "trusted": known, "pin": remotePin}); err != nil {
+	if err = p.send(event{"event": "peer", "name": d.Name, "code": code, "trusted": known, "pin": remotePin, "rebind": rebind}); err != nil {
 		return err
 	}
 	var answer decision
 	if err = p.read(&answer); err != nil {
 		return err
+	}
+	if q.replacePin != "" && (!answer.Remember || !canReplace(q.Dir, q.replacePin, remotePin)) {
+		answer.Allow = false
 	}
 	if err = wire.send(ack{answer.Allow}); err != nil {
 		return err
@@ -339,10 +398,17 @@ func (p pipe) exchange(q params, c net.Conn, cert tls.Certificate, address, pin,
 			if _, still := trusted(q.Dir, remotePin); known && !still {
 				return rejected
 			}
+			if q.replacePin != "" {
+				return replacePeer(q.Dir, q.replacePin, d)
+			}
 			return remember(q.Dir, d)
 		}) != nil
 	}
-	return p.send(event{"event": "done", "saveFailed": failed})
+	done := event{"event": "done", "saveFailed": failed}
+	if !failed && q.replacePin != "" {
+		done["replaced"] = q.replacePin
+	}
+	return p.send(done)
 }
 
 // Run handles exactly one request. Errors never contain a token, archive or key.
@@ -359,7 +425,9 @@ func Run(in io.Reader, out io.Writer) {
 	reason := "connection"
 	var n net.Error
 	switch {
-	case errors.Is(err, invalid), errors.Is(err, mismatch), errors.Is(err, rejected), errors.Is(err, noNetwork):
+	case errors.Is(err, mismatch):
+		reason = "mismatch"
+	case errors.Is(err, invalid), errors.Is(err, rejected), errors.Is(err, noNetwork), errors.Is(err, pairingFailed):
 		reason = err.Error()
 	case errors.As(err, &n) && n.Timeout():
 		reason = "timeout"

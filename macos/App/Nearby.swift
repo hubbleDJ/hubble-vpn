@@ -10,7 +10,8 @@ struct NearbyEvent: Decodable {
   let event: String
   let devices: [NearbyDevice]?
   let address, qr, name, pin, code, reason: String?
-  let trusted, saveFailed: Bool?
+  let trusted, saveFailed, rebind: Bool?
+  let replaced: String?
   let size: Int?
   let digest: String?
 }
@@ -76,11 +77,12 @@ final class NearbyPipe: @unchecked Sendable {
 
 @MainActor final class NearbyWindow: NSObject, ObservableObject, NSWindowDelegate {
   fileprivate enum Phase {
-    case waiting(String), choose, devices, sync(NearbyDevice), receive(String, NSImage), confirm(NearbyEvent), failed(String)
+    case waiting(String), keyChanged(String), choose, devices, sync(NearbyDevice), receive(String, NSImage), confirm(NearbyEvent), failed(String)
   }
   @Published fileprivate var phase = Phase.waiting("Подготовка…")
   @Published fileprivate var devices: [NearbyDevice] = []
   @Published fileprivate var remember = false
+  @Published fileprivate var awaitingPairing = false
   @Published fileprivate var address = ""
   fileprivate let op: String
   private let directory: URL
@@ -141,7 +143,8 @@ final class NearbyPipe: @unchecked Sendable {
     worker = nil
     let text: String
     switch reason {
-    case "mismatch": text = "Ключ получателя изменился. Проверь устройство и его адрес. Данные не отправлены."
+    case "mismatch": text = "Не удалось подтвердить устройство. Проверь адрес или используй новый QR-код. Данные не отправлены."
+    case "pairing": text = "Отправитель не подтвердил ключ. Открой приём заново и попроси отправителя ввести адрес вручную или отсканировать новый QR-код."
     case "network": text = "Подключи Mac к сети Wi-Fi или Ethernet с локальным IPv4-адресом."
     case "rejected": text = "Передача отклонена."
     case "timeout": text = "Время ожидания истекло. Открой приём заново."
@@ -152,11 +155,28 @@ final class NearbyPipe: @unchecked Sendable {
     phase = .failed(text)
   }
 
-  fileprivate func approve() {
-    guard case .confirm = phase, let worker else { return }
+  private func limitConfirmationTime() {
+    expiry?.cancel()
+    expiry = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(115))
+      if !Task.isCancelled { self?.fail("timeout") }
+    }
+  }
+
+  fileprivate func rebind() {
+    guard case .keyChanged = phase, let worker else { return }
     expiry?.cancel()
     do {
-      try worker.write(["allow": true, "remember": remember])
+      try worker.write(["rebind": true])
+      phase = .waiting("Подключаемся для сверки кода…")
+    } catch { fail(nil) }
+  }
+
+  fileprivate func approve() {
+    guard case .confirm(let peer) = phase, let worker else { return }
+    expiry?.cancel()
+    do {
+      try worker.write(["allow": true, "remember": peer.rebind == true || remember])
       phase = .waiting("Ждём подтверждения на втором устройстве…")
     } catch { fail(nil) }
   }
@@ -167,6 +187,7 @@ final class NearbyPipe: @unchecked Sendable {
     worker?.stop()
     worker = nil
     remember = false
+    awaitingPairing = false
     phase = .waiting(action == "send" ? "Подключаемся…" : "Подготовка…")
     do {
       let pipe = try NearbyPipe(directory: directory, action: action, target: target, pin: pin)
@@ -194,12 +215,16 @@ final class NearbyPipe: @unchecked Sendable {
           guard let image = qr.outputImage?.transformed(by: CGAffineTransform(scaleX: 8,y: 8)),
                 let cg = CIContext().createCGImage(image, from: image.extent) else { throw TransferError.catalog }
           phase = .receive(reply.address ?? "", NSImage(cgImage: cg, size: image.extent.size))
+        case "awaitPairing":
+          guard action == "receive", case .receive = phase else { throw TransferError.catalog }
+          awaitingPairing = true
+        case "keyChanged":
+          guard action == "send", !sent else { throw TransferError.catalog }
+          phase = .keyChanged(reply.name ?? "Устройство")
+          limitConfirmationTime()
         case "peer":
           phase = .confirm(reply)
-          expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(115))
-            if !Task.isCancelled { self?.fail("timeout") }
-          }
+          limitConfirmationTime()
         case "send":
           guard let outgoing, action == "send", !sent else { throw TransferError.catalog }
           phase = .waiting("Передаём выбранные данные…")
@@ -212,6 +237,7 @@ final class NearbyPipe: @unchecked Sendable {
         case "done":
           if action == "forget" { start("list"); return }
           guard sent || received != nil else { throw TransferError.catalog }
+          if let replaced = reply.replaced { CatalogSync.shared.forget(replaced) }
           if reply.saveFailed == true {
             let alert = NSAlert()
             alert.messageText = "Данные переданы, но запомнить устройство не удалось."
@@ -281,18 +307,33 @@ private struct NearbyView: View {
         Image(nsImage: qr).interpolation(.none).resizable().scaledToFit().frame(width: 220,height: 220)
           .padding(14).background(.white).accessibilityLabel("QR-код для отправителя")
         Text(address).font(.title3.monospaced()).textSelection(.enabled).foregroundStyle(.cyan)
-        Text("В Hvpn выбери «Отправить» и отсканируй QR-код или введи адрес. Приём открыт на 3 минуты.").foregroundStyle(.secondary)
+        if model.awaitingPairing {
+          Text("Не удалось подтвердить привязку. Приём открыт. На отправителе нажми «Перепривязать» и сверь код.").foregroundStyle(.orange)
+        } else {
+          Text("В Hvpn выбери «Отправить» и отсканируй QR-код или введи адрес. Приём открыт на 3 минуты.").foregroundStyle(.secondary)
+        }
+      case .keyChanged(let name):
+        Spacer()
+        Image(systemName: "exclamationmark.shield").font(.largeTitle).foregroundStyle(.orange)
+        Text("Ключ устройства изменился").font(.title2.bold())
+        Text(name).font(.headline).lineLimit(2)
+        Text("Так бывает после сброса приложения. По этому адресу может отвечать другое устройство. Данные ещё не отправлены.")
+        Text("Проверь, что на нужном устройстве открыт приём. После сверки кода и передачи старая привязка будет заменена. Автосинхронизацию нужно будет настроить заново.").foregroundStyle(.secondary)
+        Button("Перепривязать") { model.rebind() }
+          .buttonStyle(.borderedProminent).controlSize(.large)
       case .confirm(let peer):
         Spacer()
-        Text(peer.name ?? "Устройство").font(.title2.bold())
-        if peer.trusted == true {
+        Text(peer.name ?? "Устройство").font(.title2.bold()).lineLimit(2)
+        if peer.rebind == true {
+          Text("Сверь код на обоих экранах. При совпадении подтверди перепривязку и передачу. Устройство будет сохранено.")
+        } else if peer.trusted == true {
           Text("Доверенное устройство · " + String((peer.pin ?? "").prefix(10))).foregroundStyle(.secondary)
         } else {
           Text("Сверь код на обоих устройствах. Если коды разные, отмени передачу.")
         }
         Text(peer.code ?? "").font(.system(size: 38, weight: .medium, design: .monospaced)).foregroundStyle(.cyan)
-        if peer.trusted != true { Toggle("Запомнить устройство", isOn: $model.remember) }
-        Button(model.op == "import" ? "Принять" : "Отправить") { model.approve() }
+        if peer.trusted != true && peer.rebind != true { Toggle("Запомнить устройство", isOn: $model.remember) }
+        Button(peer.rebind == true ? "Коды совпадают" : (model.op == "import" ? "Принять" : "Отправить")) { model.approve() }
           .buttonStyle(.borderedProminent).controlSize(.large)
       case .failed(let reason):
         Spacer()

@@ -11,7 +11,7 @@ import java.io.*
 import java.net.Inet4Address
 
 internal data class Destination(val address:String,val pin:String="",val name:String="")
-internal data class Pairing(val name:String,val code:String,val trusted:Boolean,val pin:String)
+internal data class Pairing(val name:String,val code:String,val trusted:Boolean,val pin:String,val rebind:Boolean=false)
 internal data class Invitation(val address:String,val qr:String)
 
 // Bound the archive without consuming the next control message or closing the pipe.
@@ -65,7 +65,9 @@ private class NearbyPipe(child:Process,private val automatic:Boolean) {
                 10 -> {
                     val obj=JSONObject(line.toString("UTF-8"))
                     if(obj.getString("event")=="error")throw Problem(when(obj.optString("reason")) {
-                        "mismatch" -> "Ключ устройства или QR-код изменился. Проверь получателя и начни заново."
+                        "mismatch" -> if(automatic)"Проверь ключ. Для перепривязки начни ручную передачу."
+                            else "Не удалось подтвердить устройство. Проверь адрес или используй новый QR-код."
+                        "pairing" -> "Отправитель не подтвердил ключ. Открой приём заново и попроси отправителя ввести адрес вручную или отсканировать новый QR-код."
                         "invalid" -> "Проверь адрес или отсканируй новый QR-код Hvpn."
                         "timeout" -> "Время ожидания истекло. Открой приём заново."
                         "rejected" -> "Передача отклонена."
@@ -154,7 +156,8 @@ internal class Nearby(private val app:Application) {
     suspend fun forget(d:Destination)=request("forget",d) { check(next().getString("event")=="done") }
 
     suspend fun exchange(backend:Backend,target:Destination?,data:Snapshot?,
-        ready:(Invitation)->Unit,approve:suspend (Pairing)->Boolean?,progress:(String)->Unit,
+        ready:(Invitation)->Unit,awaitPairing:()->Unit,offerRebind:suspend (String)->Boolean,
+        approve:suspend (Pairing)->Boolean?,progress:(String)->Unit,
         finish:(ImportPreview?,Boolean)->Unit) {
         var preview:ImportPreview?=null
         try {
@@ -167,9 +170,20 @@ internal class Nearby(private val app:Application) {
                         "ready" -> withContext(Dispatchers.Main) {
                             ready(Invitation(msg.getString("address"),msg.getString("qr")))
                         }
+                        "awaitPairing" -> {
+                            check(target==null && !approved)
+                            withContext(Dispatchers.Main) { awaitPairing() }
+                        }
+                        "keyChanged" -> {
+                            check(target!=null && target.pin.isNotEmpty() && !approved)
+                            val accepted=withContext(Dispatchers.Main) { offerRebind(target.name) }
+                            if(!accepted)throw Problem("Время ожидания истекло. Открой приём заново.")
+                            send(JSONObject().put("rebind",true))
+                            withContext(Dispatchers.Main) { progress("Подключаемся для сверки кода…") }
+                        }
                         "peer" -> {
                             val save=withContext(Dispatchers.Main) {
-                                approve(Pairing(msg.getString("name"),msg.getString("code"),msg.getBoolean("trusted"),msg.getString("pin")))
+                                approve(Pairing(msg.getString("name"),msg.getString("code"),msg.getBoolean("trusted"),msg.getString("pin"),msg.optBoolean("rebind")))
                             }
                             send(JSONObject().put("allow",save!=null).put("remember",save==true))
                             if(save==null)throw Problem("Передача отменена.")
@@ -197,6 +211,11 @@ internal class Nearby(private val app:Application) {
                         }
                         "done" -> {
                             check(sent || preview!=null)
+                            val replaced=msg.optString("replaced")
+                            if(replaced.isNotEmpty()) {
+                                check(sent && target?.pin==replaced)
+                                backend.autoSync.save(replaced,SyncPlan(),forget=true)
+                            }
                             withContext(Dispatchers.Main) {
                                 finish(preview,msg.optBoolean("saveFailed"))
                                 preview=null

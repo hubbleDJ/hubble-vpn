@@ -115,13 +115,13 @@ class CatalogRecoveryTest {
             val invitation=CompletableDeferred<Invitation>()
             val code=CompletableDeferred<String>()
             launch {
-                Nearby(app).exchange(receiver,null,null,{invitation.complete(it)},{
+                Nearby(app).exchange(receiver,null,null,{invitation.complete(it)},{error("unexpected retry")},{error("unexpected rebind")},{
                     code.complete(it.code)
                     false
                 },{}) { data,_->preview.complete(checkNotNull(data)) }
             }
             val ticket=invitation.await()
-            Nearby(sender).exchange(Backend(sender),Destination(ticket.qr),selected,{},{
+            Nearby(sender).exchange(Backend(sender),Destination(ticket.qr),selected,{},{},{error("unexpected rebind")},{
                 check(code.await()==it.code)
                 false
             },{}) { _,_-> }
@@ -135,6 +135,60 @@ class CatalogRecoveryTest {
         assertEquals(rules.flatMap {it[Action.BLOCK]}.toSet(),reopened.sets.flatMap {it[Action.BLOCK]}.toSet())
         assertEquals(400,reopened.count(reopened.profiles.single { it.direct }))
         assertArrayEquals(broken,original.file.readFully())
+    }
+
+    @Test fun nearbyRebindAfterReceiverReset()=sandbox { app,_ ->
+        // Different app directories simulate a receiver before and after a reset.
+        val previous=TestApp(app,File(app.cacheDir,"previous").apply {mkdir()})
+        val sender=TestApp(app,File(app.cacheDir,"outgoing").apply {mkdir()})
+        val backend=Backend(sender)
+        val outgoing=Nearby(sender)
+        val selected=Snapshot(sets=listOf(Rules("lab","Lab",0,mapOf(Action.BLOCK to listOf("domain_suffix:example.org")))))
+        suspend fun transfer(to:Application,saved:Destination?,rebind:Boolean)=withTimeout(30000) {
+            val ready=CompletableDeferred<Invitation>()
+            val waiting=CompletableDeferred<Unit>()
+            val code=CompletableDeferred<String>()
+            var offered=false
+            var received=false
+            val receiver=launch {
+                Nearby(to).exchange(Backend(to),null,null,ready={ready.complete(it)},
+                    awaitPairing={waiting.complete(Unit)},offerRebind={error("unexpected receiver prompt")},
+                    approve={
+                        check(it.rebind==rebind)
+                        code.complete(it.code)
+                        true
+                    },progress={}) { data,failed ->
+                    check(!failed && data!=null)
+                    received=data.data.sets.map { it[Action.BLOCK] }==selected.sets.map { it[Action.BLOCK] }
+                    data.discard()
+                }
+            }
+            val invitation=ready.await()
+            val dest=saved ?: Destination(invitation.qr)
+            outgoing.exchange(backend,dest,selected,ready={},awaitPairing={error("unexpected listener")},
+                offerRebind={
+                    check(rebind && !offered)
+                    waiting.await()
+                    check(outgoing.devices().single()==saved)
+                    offered=true
+                    true
+                },approve={
+                    check(it.rebind==rebind && it.code==code.await())
+                    check(it.trusted==(saved!=null && !rebind))
+                    true
+                },progress={}) { _,failed -> check(!failed) }
+            receiver.join()
+            check(received) { "Selected rules were not received" }
+            check(offered==rebind) { "Incorrect sender prompt" }
+            check(waiting.isCompleted==rebind) { "Incorrect receiver prompt" }
+        }
+        transfer(previous,null,false)
+        val original=outgoing.devices().single()
+        transfer(app,original,true)
+        val current=outgoing.devices().single()
+        check(current.pin!=original.pin)
+        check(backend.autoSync.plan(current.pin).mode=="off")
+        transfer(app,current,false)
     }
 
     @Test fun legacyV1AndChunkBoundaries()=sandbox { app,original ->

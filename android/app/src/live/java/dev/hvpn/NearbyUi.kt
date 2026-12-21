@@ -153,6 +153,9 @@ private enum class Sheet { SEND, DEVICES, SELECT, TRANSFER }
     var status by remember {mutableStateOf(if(target==null)"Открываем приём…" else "Подключаемся…")}
     var failed by remember {mutableStateOf(false)}
     var save by remember {mutableStateOf(false)}
+    var changed by remember {mutableStateOf<String?>(null)}
+    var awaitingPairing by remember {mutableStateOf(false)}
+    val rebind=remember { CompletableDeferred<Unit>() }
     val decision=remember {CompletableDeferred<Boolean?>()}
     val owner=LocalLifecycleOwner.current
     DisposableEffect(owner) {
@@ -162,37 +165,66 @@ private enum class Sheet { SEND, DEVICES, SELECT, TRANSFER }
     }
     LaunchedEffect(Unit) {
         try {
-            nearby.exchange(backend,target,payload,{invitation=it},{
-                invitation=null;peer=it
-                val choice=withTimeoutOrNull(115_000){decision.await()}
-                peer=null
-                choice
-            },{status=it},finish)
+            nearby.exchange(backend,target,payload,ready={invitation=it},awaitPairing={awaitingPairing=true},
+                offerRebind={ name ->
+                    changed=name
+                    val accepted=withTimeoutOrNull(115_000){rebind.await()}!=null
+                    changed=null
+                    accepted
+                },approve={
+                    invitation=null;peer=it
+                    val choice=withTimeoutOrNull(115_000){decision.await()}
+                    peer=null
+                    choice
+                },progress={status=it},finish=finish)
         } catch(e:CancellationException){throw e}
         catch(e:Exception) {
-            peer=null;invitation=null;failed=true
+            peer=null;invitation=null;changed=null;failed=true
             status=(e as? Problem)?.reason ?: "Передача прервана. Проверь сеть и открой приём заново."
         }
     }
     val qr=invitation
+    val device=changed
     val other=peer
     val tv=TV.current
     HubbleDialog(onDismissRequest=dismiss,securePolicy=SecureFlagPolicy.SecureOn,
-        title={T(when { failed->"Передача не завершена";other!=null->"Подтверди устройство";target==null->"Приём данных";else->"Отправка данных" })},
+        title={T(when {
+            failed->"Передача не завершена"
+            device!=null->"Ключ устройства изменился"
+            other?.rebind==true->"Перепривязка"
+            other!=null->"Подтверди устройство"
+            target==null->"Приём данных"
+            else->"Отправка данных"
+        })},
         text={Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
             when {
+                device!=null -> {
+                    T(device,17,weight=550)
+                    V(8);T("Так бывает после сброса приложения. По этому адресу может отвечать другое устройство. Данные ещё не отправлены.",14)
+                    V(8);T("Проверь, что на нужном устройстве открыт приём. После сверки кода и передачи старая привязка будет заменена. Автосинхронизацию нужно будет настроить заново.",14,Secondary)
+                }
                 qr!=null -> {
+                    if(awaitingPairing) {
+                        T("Не удалось подтвердить привязку. Приём открыт. На отправителе нажми «Перепривязать» и сверь код.",14,Accent,550)
+                        V(8)
+                    }
                     val bitmap=remember(qr){qrImage(qr.qr).asImageBitmap()}
                     Image(bitmap,"QR-код для отправителя",Modifier.align(Alignment.CenterHorizontally)
                         .size(if(tv) 164.dp else 216.dp),filterQuality=FilterQuality.None)
                     V(10);T(qr.address,17,Accent,550,Modifier.align(Alignment.CenterHorizontally),mono=true)
-                    V(8);T("В Hvpn выбери «Отправить» и отсканируй QR-код или введи адрес. Приём открыт на 3 минуты.",14,Secondary)
+                    if(!awaitingPairing) {
+                        V(8);T("В Hvpn выбери «Отправить» и отсканируй QR-код или введи адрес. Приём открыт на 3 минуты.",14,Secondary)
+                    }
                 }
                 other!=null -> {
                     T(other.name,17,weight=550)
-                    V(6);T(if(other.trusted)"Доверенное устройство · "+other.pin.take(10) else "Сверь код на обоих устройствах. Если коды разные, отмени передачу.",14,Secondary)
+                    V(6);T(when {
+                        other.rebind -> "Сверь код на обоих экранах. При совпадении подтверди перепривязку и передачу. Устройство будет сохранено."
+                        other.trusted -> "Доверенное устройство · "+other.pin.take(10)
+                        else -> "Сверь код на обоих устройствах. Если коды разные, отмени передачу."
+                    },14,Secondary)
                     V(12);T(other.code.chunked(3).joinToString(" "),28,Accent,550,mono=true)
-                    if(!other.trusted) Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
+                    if(!other.trusted && !other.rebind) Row(Modifier.fillMaxWidth().heightIn(min=48.dp)
                         .toggleable(save,role=Role.Checkbox){save=it},verticalAlignment=Alignment.CenterVertically) {
                         Checkbox(save,onCheckedChange=null);H(10);T("Запомнить устройство",14)
                     }
@@ -206,9 +238,13 @@ private enum class Sheet { SEND, DEVICES, SELECT, TRANSFER }
                 else -> {T(status,14);if(!failed){V(12);LinearProgressIndicator(Modifier.fillMaxWidth())}}
             }
         }},
-        confirmButton={if(other!=null) Btn(if(target==null)"Принять" else "Отправить",primary=true){decision.complete(save)}
-            else Btn(if(failed)"Закрыть" else "Отмена",click=dismiss)},
-        dismissButton=if(other!=null) ({Btn("Отмена"){decision.complete(null);dismiss()}}) else null)
+        confirmButton={when {
+            device!=null -> Btn("Перепривязать",primary=true){rebind.complete(Unit)}
+            other?.rebind==true -> Btn("Коды совпадают",primary=true){decision.complete(true)}
+            other!=null -> Btn(if(target==null)"Принять" else "Отправить",primary=true){decision.complete(save)}
+            else -> Btn(if(failed)"Закрыть" else "Отмена",click=dismiss)
+        }},
+        dismissButton=if(device!=null || other!=null) ({Btn("Отмена"){decision.complete(null);dismiss()}}) else null)
 }
 
 @Composable private fun SyncDialog(sync:CatalogSync,device:Destination,data:Snapshot,dismiss:()->Unit) {
