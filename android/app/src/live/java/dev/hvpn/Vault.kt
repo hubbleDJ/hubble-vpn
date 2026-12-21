@@ -1,8 +1,6 @@
 package dev.hvpn
 
 import android.app.Application
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -10,12 +8,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.URL
-import java.security.KeyStore
 import java.security.MessageDigest
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 
 internal class Problem(val reason: String) : Exception()
@@ -26,30 +19,15 @@ internal fun JSONObject.list(name:String): List<JSONObject> {
 internal data class Material(val content:String, val subscription:String = "",val originalVless:String = "",val format:String="",
                              val fileRoutes:List<String> = emptyList())
 
-internal class Vault(private val app: Application) {
+internal class Vault(private val app: Application, replacement:CatalogStorage?=null) {
+    private val storage by lazy { replacement ?: CatalogStorage.current(app) }
     // Only the encrypted local catalog can select an installed version.
     // Portable files contain the actual databases, never directory names.
     var geoDir:File=app.filesDir
     fun hasDatabases()=listOf("geoip.dat","geosite.dat").all { File(geoDir,it).isFile }
-    private val file = AtomicFile(File(app.noBackupFilesDir,"catalog.v1"))
-    private val journal = AtomicFile(File(app.noBackupFilesDir,"events.v1"))
     private val journalTag = "hvpn.events.v1".toByteArray()
-    private val key: SecretKey by lazy {
-        val name = "hvpn.catalog.v1"
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(name,null) as SecretKey?) ?: KeyGenerator.getInstance("AES","AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(name,KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-            generateKey()
-        }
-    }
     private fun open(input:AtomicFile,tag:ByteArray?=null):JSONObject {
-        val bytes = input.readFully()
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE,key,GCMParameterSpec(128,bytes,0,12))
-        if(tag!=null) cipher.updateAAD(tag)
-        val plain=cipher.doFinal(bytes,12,bytes.size-12)
+        val plain=storage.read(input,tag)
         return try { JSONObject(String(plain,Charsets.UTF_8)) } finally { plain.fill(0) }
     }
     // Local command summaries have their own authentication context. They are
@@ -58,13 +36,13 @@ internal class Vault(private val app: Application) {
         val rows=events.boundedHistory().map {
             JSONArray(listOf(it.profile,it.time,it.title,it.message.take(512),it.error,it.measurement))
         }
-        seal(journal,JSONObject().put("events",JSONArray(rows)),journalTag)
+        seal(storage.journal,JSONObject().put("events",JSONArray(rows)),journalTag)
     }
     fun read(materials:MutableMap<String,Material>): Snapshot {
         val state=readCatalog(materials)
         val ids=state.profiles.map { it.id }.toSet()
         val events=try {
-            val rows=open(journal,journalTag).getJSONArray("events")
+            val rows=open(storage.journal,journalTag).getJSONArray("events")
             List(minOf(300,rows.length())) { i->
                 val row=rows.getJSONArray(i)
                 Event(row.getString(0),row.getString(1),row.getString(2),row.getString(3),row.getBoolean(4),row.optBoolean(5,false))
@@ -124,8 +102,8 @@ internal class Vault(private val app: Application) {
     }
 
     private fun readCatalog(materials:MutableMap<String,Material>): Snapshot {
-        if(!file.baseFile.exists() && !File(file.baseFile.path+".bak").exists()) return emptyState()
-        val doc=open(file)
+        if(!storage.exists) return emptyState()
+        val doc=open(storage.file)
         doc.optString("installedGeo").takeIf { it.matches(Regex("geo-[0-9a-f-]{36}")) }?.let {
             geoDir=File(app.noBackupFilesDir,it)
             if(!geoDir.isDirectory && !geoDir.mkdir())throw IOException()
@@ -251,20 +229,17 @@ internal class Vault(private val app: Application) {
     }
     fun save(doc:JSONObject) {
         if(geoDir!=app.filesDir)doc.put("installedGeo",geoDir.name)
-        seal(file,doc)
+        seal(storage.file,doc)
     }
     private fun seal(target:AtomicFile,doc:JSONObject,tag:ByteArray?=null) {
-        val cipher=Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE,key)
-        if(tag!=null) cipher.updateAAD(tag)
         val plain=doc.toString().toByteArray()
-        val encrypted=try { cipher.doFinal(plain) } finally { plain.fill(0) }
-        val out=target.startWrite()
         try {
-            out.write(cipher.iv)
-            out.write(encrypted)
-            target.finishWrite(out)
-        } catch(e:Exception) { target.failWrite(out); throw e }
+            if(target===storage.file) {
+                // Compact profile bindings must still resolve against the saved library.
+                decode(doc,mutableMapOf())
+            }
+            storage.write(target,plain,tag)
+        } finally { plain.fill(0) }
     }
     private fun Snapshot.assignedRules():List<Rules> {
         val ids=profiles.mapNotNull { it.route }.toSet()

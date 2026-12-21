@@ -125,7 +125,7 @@ private fun String.displayType()=when(this) {
                 if(selected.databases && vm.data.running) throw Problem("Останови VPN или сними отметку с баз GeoIP и GeoSite.")
                 preview=null
                 vm.importCatalog({opened.commit(ids,decisions)}) {
-                    message=listOfNotNull("Импорт завершён",
+                    message=listOfNotNull(if(opened.recovery)"Новый каталог создан. Прежние данные сохранены отдельно." else "Импорт завершён",
                         "Источники · ${selection.sources}".takeIf { selection.sources>0 },
                         "Профили · ${selected.vpn.size}".takeIf { selected.vpn.isNotEmpty() },
                         "Наборы правил · ${selection.rules}".takeIf { selection.rules>0 },
@@ -170,6 +170,7 @@ private fun String.displayType()=when(this) {
     data:Snapshot?, preview:ImportPreview?, dismiss:()->Unit, nearby:Boolean=false,
     proceed:suspend (String?,Set<String>,Decisions)->Unit
 ) {
+    val recovery=preview?.recovery==true
     val opening=data==null
     val exporting=!opening && preview==null
     val all=remember(data) { data?.items().orEmpty() }
@@ -186,15 +187,21 @@ private fun String.displayType()=when(this) {
     var failure by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
-    val title=when { nearby->"Что передать";opening->"Открыть файл .hvpn";exporting->"Экспорт";else->"Состав архива" }
-    val button=when { nearby->"Продолжить";opening->"Открыть";exporting->"Сохранить";confirming->"Заменить";else->"Импортировать" }
+    val title=when { recovery && confirming->"Создать новый каталог?";recovery->"Восстановление профилей";nearby->"Что передать";opening->"Открыть файл .hvpn";exporting->"Экспорт";else->"Состав архива" }
+    val button=when { recovery->if(confirming)"Создать каталог" else "Продолжить";nearby->"Продолжить";opening->"Открыть";exporting->"Сохранить";confirming->"Заменить";else->"Импортировать" }
     HubbleDialog(onDismissRequest={if(confirming)confirming=false else if(!working)dismiss()},
         securePolicy=SecureFlagPolicy.SecureOn,
         title={T(title,19,weight=580)},
         text={
             Column {
                 Column(Modifier.weight(1f,fill=false).verticalScroll(rememberScrollState())) {
-                    if(confirming && picked!=null && preview!=null) {
+                    if(confirming && recovery && picked!=null) {
+                        T("Активными станут только выбранные данные. Прежний зашифрованный каталог останется на устройстве отдельно.",15)
+                        V(10)
+                        T("Профили · ${picked.data.vpn.size}     Источники · ${picked.sources}     Правила · ${picked.rules}",14,Secondary)
+                        V(8)
+                        T("Если сбой временный, отмени импорт и перезапусти приложение.",14,Secondary)
+                    } else if(confirming && picked!=null && preview!=null) {
                         T("Заменить местные данные?",17,weight=550)
                         V(8);T("Замена затронет связанные профили. Отменить импорт после сохранения нельзя.",14,Secondary)
                         if(picked.data.vpn.any { it.id in picked.replacements }) {
@@ -206,9 +213,10 @@ private fun String.displayType()=when(this) {
                         }
                     } else if(data!=null) {
                         if(preview!=null) {
-                            T("Связанные данные выберутся автоматически. Если пропустить совпадение, профиль будет использовать местный вариант.",14,Secondary)
+                            if(recovery) T("Местный каталог не открылся. Выбери данные для нового каталога. Прежние профили не будут удалены.",14,Accent)
+                            else T("Связанные данные выберутся автоматически. Если пропустить совпадение, профиль будет использовать местный вариант.",14,Secondary)
                             if(preview.matches.isNotEmpty()){V(6);T("Совпадения · ${preview.matches.size}",14,Accent)}
-                            V(6);T("При активном VPN изменения применятся сразу.",13,Muted)
+                            if(!recovery){V(6);T("При активном VPN изменения применятся сразу.",13,Muted)}
                             for(warning in preview.warnings) { V(6);T(warning,13,Muted) }
                         }
                         Checklist(data,roots,selected,preview,picked,actions,{id,choice->actions=actions+(id to choice)}){selected=it}
@@ -253,7 +261,7 @@ private fun String.displayType()=when(this) {
                 exporting && !plain && normalized!=Normalizer.normalize(repeat,Normalizer.Form.NFC) -> "Пароли не совпадают."
                 else -> ""
             }
-            if(failure.isEmpty() && targets.isNotEmpty() && !confirming)confirming=true
+            if(failure.isEmpty() && (recovery || targets.isNotEmpty()) && !confirming)confirming=true
             else if(failure.isEmpty()) {
                 working=true
                 scope.launch {

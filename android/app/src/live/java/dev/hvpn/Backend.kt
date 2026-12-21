@@ -25,7 +25,7 @@ class Backend(private val app: Application) : Client {
     override val selectionProgress=kotlinx.coroutines.flow.MutableStateFlow("")
     private val scope=CoroutineScope(Dispatchers.IO+SupervisorJob())
     private val lock=Mutex()
-    private val vault=Vault(app)
+    private var vault=Vault(app)
     private var secrets=mutableMapOf<String,Material>()
     @Volatile private var loaded=false
     override val snapshots=MutableStateFlow(Vault.emptyState())
@@ -63,19 +63,51 @@ class Backend(private val app: Application) : Client {
     }
     private fun Profile.reset()=copy(stats=SessionStats(),connected=false,failed=false,retrying=false,retryStage=null,activeNodeId=null,server="—",maskedIp="—",duration="—",received="—",sent="—",latency=null)
 
+    // Called only under lock. Do not publish a partial read or manufacture
+    // an empty catalog when Android Keystore is still starting after boot.
+    private suspend fun loadCatalog() {
+        if(loaded)return
+        var failure=CatalogIssue.IO
+        for(wait in listOf(0L,350L,1000L)) {
+            if(wait>0)delay(wait)
+            val candidate=Vault(app)
+            val material=mutableMapOf<String,Material>()
+            val snapshot=try { candidate.read(material) }
+            catch(e:CancellationException){throw e}
+            catch(e:Exception){
+                failure=when(e) {
+                    is CatalogUnavailable -> e.issue
+                    is java.security.GeneralSecurityException,is java.security.ProviderException -> CatalogIssue.KEY
+                    is IOException -> CatalogIssue.IO
+                    else -> CatalogIssue.FORMAT
+                }
+                if(failure==CatalogIssue.FORMAT || failure==CatalogIssue.LOCKED)break
+                continue
+            }
+            vault=candidate
+            secrets=material
+            loaded=true
+            state=snapshot
+            return
+        }
+        throw CatalogUnavailable(failure)
+    }
+
     private suspend fun operation(work:suspend ()->Reply):Reply=withContext(Dispatchers.IO) {
         lock.withLock {
             try {
-                if(!loaded) {
-                    val next=mutableMapOf<String,Material>()
-                    state=vault.read(next)
-                    secrets=next
-                    loaded=true
-                }
+                loadCatalog()
                 val history=state.events
                 try { work() } finally {
                     if(state.events!=history) runCatching { vault.saveEvents(state.events) }
                 }
+            } catch(e:CatalogUnavailable) {
+                val message=when {
+                    loaded -> "Не удалось сохранить изменения. Проверь доступ к ключу Android."
+                    e.issue==CatalogIssue.LOCKED -> e.issue.description
+                    else -> e.issue.description+" Исходный каталог не изменён. Повтори попытку или восстанови профили через «Импорт и экспорт»."
+                }
+                Reply(state,error=message)
             } catch(e:Problem) {
                 Reply(state,error=e.reason)
             } catch(e:CancellationException) {
@@ -84,7 +116,7 @@ class Backend(private val app: Application) : Client {
                 Reply(state,error="Сервис Hvpn не запустился.")
             } catch(_:Exception) {
                 if(process?.alive==false) shutdown()
-                Reply(state,error=if(loaded) "Не удалось выполнить команду Hvpn." else "Не удалось открыть зашифрованные данные. Файл сохранён.")
+                Reply(state,error="Не удалось выполнить команду Hvpn.")
             } finally {
                 if(process?.service==null){process?.close();process=null}
             }
@@ -225,7 +257,7 @@ class Backend(private val app: Application) : Client {
         else -> "$n Б"
     }
 
-    private fun store(proposal:Snapshot,input:Map<String,Material>,prevalidated:Boolean=false,replacingGeo:Boolean=false):Reply {
+    private fun prepareStore(proposal:Snapshot,input:Map<String,Material>):Triple<Snapshot,MutableMap<String,Material>,JSONObject> {
         val materials=input.toMutableMap()
         val next=proposal.withLibrary(materials)
         val ids=next.library.map {it.id}.toSet()+next.vpn.flatMap { it.sources+it.archive }.map {it.id}.toSet()+next.stored.map {it.id}
@@ -233,6 +265,11 @@ class Backend(private val app: Application) : Client {
         if((next.geoNames.keys+next.sets.geoCodes()).size>200) throw Problem("В каталоге может быть до 200 геонаборов.")
         val doc=vault.encode(next,kept)
         if(doc.toString().toByteArray().size>10*1024*1024) throw Problem("Каталог превышает 10 МБ.")
+        return Triple(next,kept,doc)
+    }
+
+    private fun store(proposal:Snapshot,input:Map<String,Material>,prevalidated:Boolean=false,replacingGeo:Boolean=false):Reply {
+        val (next,kept,doc)=prepareStore(proposal,input)
         // Imports are validated by the helper. Copying or removing a source
         // only reuses validated data and needs no network while stopped.
         val shelfOnly=!replacingGeo && next.profiles==state.profiles && next.sets==state.sets && next.network==state.network &&
@@ -324,12 +361,17 @@ class Backend(private val app: Application) : Client {
         try {
             val doc=read(stage)
             val imported=vault.decode(doc,materials)
-            val (version,matches)=lock.withLock {
-                secrets to state.matchesFor(imported,secrets,materials)
+            val (version,matches,recovery)=lock.withLock {
+                val failed=try { loadCatalog();false } catch(e:CatalogUnavailable) {
+                    if(e.issue==CatalogIssue.LOCKED)throw Problem(e.issue.description)
+                    true
+                }
+                Triple(secrets,if(failed)emptyMap() else state.matchesFor(imported,secrets,materials),failed)
             }
-            ImportPreview(imported,doc.warnings(imported),matches,{stage.deleteRecursively()}) { ids,actions ->
+            ImportPreview(imported,doc.warnings(imported),matches,recovery,{stage.deleteRecursively()}) { ids,actions ->
                 try {
-                    operation {
+                    if(recovery) recoverImport(imported.pickImport(ids,actions),materials,stage)
+                    else operation {
                         // Every catalog write swaps this map. Status polls leave it intact.
                         if(version!==secrets || materials.keys.any { it in secrets })
                             throw Problem("Каталог изменился. Открой архив заново.")
@@ -342,6 +384,51 @@ class Backend(private val app: Application) : Client {
             }
         } catch(e:Exception) {stage.deleteRecursively();throw e}
     }
+
+    // Manual import only, after a second confirmation. A new slot keeps the
+    // unreadable catalog, journal, key and geodata intact even across a crash.
+    private suspend fun recoverImport(selection:ImportSelection,materials:Map<String,Material>,stage:File):Reply=
+        withContext(Dispatchers.IO) {
+            lock.withLock {
+                try {
+                    val readable=try { loadCatalog();true } catch(e:CatalogUnavailable) {
+                        if(e.issue==CatalogIssue.LOCKED)throw Problem(e.issue.description)
+                        false
+                    }
+                    if(readable)return@withLock Reply(state,error="Местные профили снова доступны. Повтори импорт для объединения.")
+                    val (proposal,input)=Vault.emptyState().resolveImport(selection,emptyMap(),emptyMap(),materials)
+                    val (_,_,doc)=prepareStore(proposal,input)
+                    val storage=CatalogStorage.fresh(app)
+                    val geo=File(app.noBackupFilesDir,"geo-"+UUID.randomUUID())
+                    var activated=false
+                    try {
+                        val candidate=Vault(app,storage)
+                        candidate.geoDir=geo
+                        if(selection.data.databases) {
+                            if(!stage.renameTo(geo) || !candidate.hasDatabases())throw Problem("Не удалось восстановить базы GeoIP и GeoSite.")
+                        } else if(!geo.mkdir())throw IOException()
+                        candidate.save(doc)
+                        val restored=mutableMapOf<String,Material>()
+                        val snapshot=candidate.read(restored)
+                        currentCoroutineContext().ensureActive()
+                        storage.activate()
+                        activated=true
+                        vault=candidate
+                        secrets=restored
+                        loaded=true
+                        state=snapshot
+                        Reply(state)
+                    } finally {
+                        if(!activated) {
+                            storage.discardUnpublished()
+                            geo.deleteRecursively()
+                        }
+                    }
+                } catch(e:CancellationException){throw e}
+                catch(e:Problem){Reply(state,error=e.reason)}
+                catch(_:Exception){Reply(state,error="Не удалось проверить новый каталог. Прежние данные сохранены. Повтори импорт.")}
+            }
+        }
 
     // The encrypted AtomicFile is the commit point for the new pair. A failed
     // validation or write leaves the old directory usable after restart.

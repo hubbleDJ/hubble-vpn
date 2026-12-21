@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 // Only metadata reaches Compose. The import continuation owns any uncommitted
 // material and is dropped together with the preview on cancellation.
 internal class ImportPreview(
-    val data:Snapshot, val warnings:List<String>, val matches:Matches, val discard:()->Unit,
+    val data:Snapshot, val warnings:List<String>, val matches:Matches, val recovery:Boolean, val discard:()->Unit,
     val commit:suspend (Set<String>,Decisions)->Reply
 )
 

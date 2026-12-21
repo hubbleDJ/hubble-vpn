@@ -30,6 +30,7 @@ android {
     productFlavors {
         live {
             dimension 'backend'
+            testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
             // Compose ships JNI helpers for other ABIs. Those devices must
             // not install Live until we can also supply a matching engine.
             ndk { abiFilters.addAll(liveAbis.keySet()) }
@@ -60,6 +61,7 @@ dependencies {
     implementation 'androidx.window:window:1.5.0'
     implementation 'androidx.lifecycle:lifecycle-viewmodel-savedstate:2.11.0'
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
 }
 
 // The Android loader runs the signed, installed PIE from nativeLibraryDir.
