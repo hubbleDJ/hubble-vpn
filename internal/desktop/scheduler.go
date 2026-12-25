@@ -1,9 +1,11 @@
 package desktop
 
 import (
-	"hvpn/core"
+	"context"
 	"strings"
 	"time"
+
+	"hvpn/core"
 )
 
 func (b *board) busy(prefix, id string) bool {
@@ -34,6 +36,57 @@ func (b *board) scheduleRetry(p profile, delay time.Duration) {
 	b.retry[p.ID] = time.Now().Add(delay)
 }
 
+func (b *board) resetNetworkRetry() {
+	b.probeAfter = time.Time{}
+	b.probeDelay = 0
+}
+
+// Called with b.mu held by the only scheduler. While offline, never install
+// a TUN just to test connectivity. Stop cancels the probe like any other job.
+func (b *board) resumeNetwork() {
+	if len(b.wanted) == 0 || b.problem != "" || b.busy("stop-routing", "") || time.Now().Before(b.probeAfter) {
+		return
+	}
+	a := b.a
+	a.mu.Lock()
+	epoch, check, cause := a.linkEpoch, a.checkUplink, a.rollback
+	a.mu.Unlock()
+	if cause == nil || check == nil {
+		return
+	}
+	const task = "network-probe::::"
+	ctx, cancel := context.WithTimeout(b.ctx, 7*time.Second)
+	b.jobs[task] = cancel
+	b.mu.Unlock()
+	err := check(ctx)
+	b.mu.Lock()
+	delete(b.jobs, task)
+	defer cancel()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if b.ctx.Err() != nil || ctx.Err() == context.Canceled || epoch != a.linkEpoch ||
+		a.tun != nil || a.rollback == nil || len(b.wanted) == 0 || b.problem != "" {
+		return
+	}
+	// Bound preflight traffic and repeated failed capture attempts. The
+	// next successful start resets the delay for a future interruption.
+	maxDelay := 16 * time.Second
+	if cause == errDNSPriority || cause == errConflict {
+		maxDelay = time.Minute
+	}
+	b.probeDelay = min(maxDelay, max(2*time.Second, 2*b.probeDelay))
+	b.probeAfter = time.Now().Add(b.probeDelay)
+	if err != nil || ctx.Err() != nil {
+		return
+	}
+	a.rollback = nil
+	a.issue = ""
+	for id := range b.wanted {
+		b.clearRetry(id)
+		delete(b.measured, id)
+	}
+}
+
 func (b *board) maintain() {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
@@ -45,7 +98,14 @@ func (b *board) maintain() {
 			b.mu.Unlock()
 			return
 		}
-		if b.activated() && len(b.pub.State) > 0 {
+		b.resumeNetwork()
+		if b.ctx.Err() != nil {
+			b.mu.Unlock()
+			return
+		}
+		// An explicit first start can itself have been interrupted. Only a
+		// successful takeover arms the next application launch.
+		if (b.activated() || len(b.wanted) > 0) && len(b.pub.State) > 0 {
 			now := time.Now()
 			settings := b.pub.prefs.Settings
 			b.a.mu.Lock()

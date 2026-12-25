@@ -129,6 +129,15 @@ func (r *accessReview) evaluate(p profile, full bool) core.CandidateChecks {
 	}, func(n core.Node, err error) { r.rejected = append(r.rejected, rejection{n, err}) })
 }
 
+func (r *accessReview) selected(k *core.Core, st core.Status) []siteResult {
+	results := r.results[st.NodeID]
+	route := sitecheck.Routes(k, st.ProfileID)
+	for i := range results {
+		results[i].report.SetRoutes(route)
+	}
+	return results
+}
+
 // Called with b.mu held. Ignore removed and edited URLs, and slower batches
 // that started before a more recent manual check of the same URL.
 func (b *board) publishAccess(id string, results []siteResult) {
@@ -211,7 +220,7 @@ func (b *board) failedSites(p profile) []accessSite {
 	var failed []accessSite
 	for _, site := range p.AccessChecks {
 		v := b.access[p.ID+":"+site.ID]
-		if fresh(v) && v["url"] == site.URL && v["mode"] == site.Mode && v["service"] == site.Service && v["status"] == "error" && site.Policy() == sitecheck.Required {
+		if fresh(v) && v["url"] == site.URL && v["mode"] == site.Mode && v["service"] == site.Service && (v["status"] == "error" || v["status"] == "partial") && site.Policy() == sitecheck.Required {
 			failed = append(failed, site)
 		}
 	}

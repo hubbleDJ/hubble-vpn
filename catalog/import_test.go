@@ -319,6 +319,12 @@ func TestCustomRoutes(t *testing.T) {
 	if err = k.Disconnect("lan"); err != nil {
 		t.Fatal(err)
 	}
+	if route, _ := k.Route("server.test"); route.ProfileID != "ssh" || route.Action != core.Block {
+		t.Fatal("failed SSH fell back to direct", route)
+	}
+	if err = k.Disconnect("ssh"); err != nil {
+		t.Fatal(err)
+	}
 	if route, _ := k.Route("server.test"); route.ProfileID != core.General {
 		t.Fatal("stale bypass")
 	}

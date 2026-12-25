@@ -331,7 +331,7 @@ struct RenderTest {
     _ = try await view.evaluateJavaScript("document.querySelector('[data-action=stop-routing]').click()")
     try await check("document.querySelector('.direct-card [data-action=start-routing]:enabled')", "General stopped")
     _ = try await view.evaluateJavaScript("document.querySelector('.direct-card [data-action=start-routing]').click()")
-    try await check("document.querySelector('.desktop-notice')?.innerText.includes('Пропал прямой маршрут') && !document.querySelector('.direct-card.connected') && document.querySelectorAll('[data-action=start-routing]:enabled').length === 2", "uplink rollback and manual retry available")
+    try await check("document.querySelector('.desktop-notice')?.innerText.includes('Пропал прямой маршрут') && !document.querySelector('.direct-card.connected') && document.querySelector('.overview-title')?.innerText.includes('Ожидаем восстановления сети') && document.querySelector('.summary-stop[data-action=stop-routing]:enabled') !== null && document.querySelector('.direct-card [data-action=start-routing]:enabled') !== null", "waiting for network with stop and manual retry available")
     _ = try await view.evaluateJavaScript("document.querySelector('.direct-card [data-action=start-routing]').click()")
     try await check("document.querySelector('.direct-card.connected') && !document.querySelector('.desktop-notice').innerText.includes('Пропал прямой маршрут')", "successful retry cleared rollback")
     guard routing.actions == ["start-routing", "stop-routing", "start-routing", "start-routing"] else { throw Failure.invalidPreview(#line) }
@@ -490,7 +490,7 @@ struct RenderTest {
           input.form.requestSubmit();
         })()
         """)
-      let expected = host.isEmpty ? "Введи ссылку" : host + " → Тест"
+      let expected = host.isEmpty ? "Введи ссылку" : host + " → Тест · HTTPS 200"
       try await check("document.querySelector('#route-test output').textContent.includes('\(expected)')", "route lookup")
       guard tray.routeHost == (host.isEmpty ? nil : host) else { throw Failure.invalidPreview(#line) }
     }
@@ -648,6 +648,13 @@ struct RenderTest {
           el.dispatchEvent(new Event('input',{bubbles:true})); }
         function tab(key) { document.querySelector('button[data-tab='+key+']').click(); }
         set('#routing-name','Видео');
+        const all=document.querySelector('[data-all-routes]');
+        const rules=document.querySelector('#route-input');
+        set('#route-input','domain:keep.example');
+        all.click();
+        if(!rules.value.includes('0.0.0.0/0')||!rules.value.includes('::/0'))throw Error('missing defaults');
+        all.click();
+        if(rules.value!=='domain:keep.example')throw Error('removed other rules');
         set('#route-input','domain_suffix:example.com\\ndomain:media.example.org');
         tab('ignore');
         set('#route-input','10.0.0.0/8');
@@ -1376,7 +1383,8 @@ private final class TrayTestHandler: NSObject, WKScriptMessageHandlerWithReply {
     let path = request?["path"] as? String ?? ""
     if path == "/api/hvpn/route" {
       routeHost = (request?["body"] as? [String:Any])?["host"] as? String
-      return replyHandler(["status":200, "data":["route":"Тест"]],nil)
+      let https = (request?["body"] as? [String:Any])?["testHTTPS"] as? Bool == true
+      return replyHandler(["status":200, "data":["route":"Тест", "https":https ? "HTTPS 200" : ""]],nil)
     }
     if path.hasPrefix("/api/hvpn/history") {
       let failed: [String: Any] = ["seq":1,"profileId":"personal","trigger":"switch_failed",
@@ -1474,13 +1482,13 @@ private final class RoutingTestHandler: NSObject, WKScriptMessageHandlerWithRepl
     let rolledBack = actions.count == 3
     let active = actions.last == "start-routing" && !rolledBack
     let issue = actions.isEmpty ? "DNS Hvpn зарегистрирован, но macOS выбрала другой DNS по умолчанию." :
-      (rolledBack ? "Пропал прямой маршрут через физическую сеть. Hvpn снял свои маршруты и временный DNS. Повтори подключение вручную." : "")
+      (rolledBack ? "Пропал прямой маршрут через физическую сеть. Маршрутизация возобновится автоматически после восстановления сети." : "")
     let data: [String: Any] = [
       "instanceId": "test", "revision": 1,
       "state": ["version": 2, "profiles": [["id": "general", "type": "direct"]]],
       "readiness": ["daemon": true, "otherVPN": "Other VPN (utun5)",
                     "problem": issue],
-      "runtime": ["enforcementActive": active, "profiles": ["general": ["status": active ? "direct" : "off"]]]
+      "runtime": ["enforcementActive": active, "waitingForNetwork": rolledBack, "profiles": ["general": ["status": active ? "direct" : "off"]]]
     ]
     replyHandler(["status": 200, "data": data], nil)
   }

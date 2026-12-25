@@ -123,6 +123,7 @@ func fromStore(root *os.Root) (*Catalog, error) {
 	}
 	c.data.Sources = saved.Sources
 	cfg := &c.data.Config
+	cfg.BlockOnFailure = true
 	cfg.ParallelProbes = state.Settings.ProbeConcurrency
 	cfg.MaxLatency = time.Duration(state.Settings.SwitchThresholdMs) * time.Millisecond
 	cfg.IPMode = strings.ToLower(state.Settings.IPMode)

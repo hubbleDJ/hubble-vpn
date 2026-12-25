@@ -19,6 +19,16 @@ func Run(ctx context.Context, sites []Spec, d Dial, opts Options) []Report {
 			defer wg.Done()
 			for i := worker; i < len(sites) && ctx.Err() == nil; i += width {
 				results[i] = Probe(ctx, sites[i], d, opts)
+				// A challenge or missing resource is inconclusive. Retry it
+				// once before rejecting a candidate. Live checks use Recover.
+				if opts.Candidate && results[i].Blocks() && results[i].State == Partial {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(500 * time.Millisecond):
+						results[i] = Probe(ctx, sites[i], d, opts)
+					}
+				}
 			}
 		}()
 	}
@@ -121,6 +131,7 @@ func Recover(ctx context.Context, c *core.Core, st core.Status, sites []Spec, ch
 	defer stop()
 	done := make(chan struct{})
 	var results []Report
+	var retire bool
 	go func() {
 		defer close(done)
 		select {
@@ -129,9 +140,11 @@ func Recover(ctx context.Context, c *core.Core, st core.Status, sites []Spec, ch
 		case <-time.After(delay):
 		}
 		results = Run(ctx, sites, Pinned(c, st.ProfileID, st.SessionID), Options{Full: true, Route: Routes(c, st.ProfileID)})
-		if !blocked(results) {
+		if ctx.Err() != nil || !blocked(results) {
 			stop()
+			return
 		}
+		retire = c.ConfirmAccessFailure(st.ProfileID, st.SessionID)
 	}()
 	verify := checks.Verify
 	checks.Verify = func(attempt context.Context, n core.Node, d core.Dialer) bool {
@@ -147,5 +160,9 @@ func Recover(ctx context.Context, c *core.Core, st core.Status, sites []Spec, ch
 	}
 	err := c.Failover(ctx, st.ProfileID, st.SessionID, checks)
 	<-done
+	if retire {
+		// Safe on success too: FailSession ignores superseded sessions.
+		c.FailSession(st.ProfileID, st.SessionID)
+	}
 	return results, err
 }

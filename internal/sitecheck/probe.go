@@ -48,7 +48,7 @@ type Options struct {
 	Route     func(string) (core.Route, error)
 }
 
-func (r Report) Blocks() bool { return r.Mode == Required && r.State == Failed }
+func (r Report) Blocks() bool { return r.Mode == Required && (r.State == Failed || r.State == Partial) }
 func (r Report) Summary() string {
 	for _, s := range r.Steps {
 		if s.State == r.State && s.State != Pass {
@@ -280,6 +280,10 @@ func discover(s Service, page response) []resource {
 		}
 	}
 	items := []resource{{"JavaScript", js}}
+	if s.ID == "youtube" && s.Allows("youtube.com") {
+		// The bare domain is a separate TLS endpoint even if it redirects to www.
+		items = append(items, resource{"Основной домен", "https://youtube.com/"})
+	}
 	if s.Image {
 		items = append(items, resource{"Изображение", img})
 	}
@@ -319,7 +323,11 @@ func extra(ctx context.Context, d Dial, s Service, item resource) Step {
 		limit = 16384
 	}
 	_, steps, _ := fetch(ctx, d, s, item, limit, false)
-	return steps[0]
+	step := steps[0]
+	if item.kind == "Основной домен" {
+		step.Host = "youtube.com"
+	}
+	return step
 }
 
 func Probe(ctx context.Context, spec Spec, d Dial, opts Options) Report {
@@ -328,6 +336,9 @@ func Probe(ctx context.Context, spec Spec, d Dial, opts Options) Report {
 	if !ok || !spec.Valid() {
 		r.add(Step{Label: "Сервис", State: Partial, Note: "Обнови каталог проверок"})
 		return r
+	}
+	if opts.Candidate && spec.Policy() == Required {
+		opts.Full = true
 	}
 	if opts.Candidate && spec.Mode == Diagnostic {
 		r.State = Skipped
@@ -346,6 +357,9 @@ func Probe(ctx context.Context, spec Spec, d Dial, opts Options) Report {
 	for _, step := range steps {
 		r.add(step)
 	}
+	if opts.Full && spec.Service != "" && r.State == Pass && r.Status != 200 {
+		r.add(Step{Label: "Страница", State: Partial, Note: "Сервис не вернул полную страницу"})
+	}
 	if opts.Full && spec.Service != "" && page.url != nil && r.State == Pass && r.Status == 200 {
 		items := discover(service, page)
 		results := make([]Step, len(items))
@@ -360,17 +374,23 @@ func Probe(ctx context.Context, spec Spec, d Dial, opts Options) Report {
 		}
 	}
 	if opts.Route != nil {
-		for i := range r.Steps {
-			step := &r.Steps[i]
-			if step.Host == "" {
-				continue
-			}
-			if path, err := opts.Route(step.Host); err == nil {
-				step.Route = string(path.Action)
-				step.Profile = path.ProfileID
-			}
-		}
+		r.SetRoutes(opts.Route)
 	}
 	r.MS = time.Since(start).Milliseconds()
 	return r
+}
+
+// SetRoutes annotates the ordinary path separately from the pinned probe.
+// For a candidate, the ordinary path is only known after selection commits.
+func (r *Report) SetRoutes(route func(string) (core.Route, error)) {
+	for i := range r.Steps {
+		step := &r.Steps[i]
+		if step.Host == "" {
+			continue
+		}
+		if path, err := route(step.Host); err == nil {
+			step.Route = string(path.Action)
+			step.Profile = path.ProfileID
+		}
+	}
 }

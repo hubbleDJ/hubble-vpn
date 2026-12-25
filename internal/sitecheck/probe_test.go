@@ -86,7 +86,7 @@ func TestPartialAccessAndSelection(t *testing.T) {
 	for path, state := range map[string]string{"ok": Pass, "204": Pass, "empty": Failed, "challenge": Partial, "401": Partial, "429": Partial, "redirect": Partial, "451": Failed, "403": Failed, "503": Failed} {
 		before := n.Load()
 		r := Probe(t.Context(), Spec{URL: h.URL + "/" + path}, d, Options{Full: true, Route: route})
-		if r.State != state || r.Blocks() != (state == Failed) || n.Load() != before+1 || len(r.Steps) < 2 || r.Steps[0].Route != "direct" {
+		if r.State != state || r.Blocks() != (state == Failed || state == Partial) || n.Load() != before+1 || len(r.Steps) < 2 || r.Steps[0].Route != "direct" {
 			t.Fatal(path, r)
 		}
 	}
@@ -106,7 +106,7 @@ func TestScriptImageAndVideo(t *testing.T) {
 	u, _ := url.Parse(s.URL)
 	page := response{url: u, data: []byte("<script src='https://ytimg.com.fake.invalid/ad.js'></script><script src='/app.js'></script><img src='https://i.ytimg.com/a.jpg'>")}
 	items := discover(s, page)
-	if len(items) != 3 || items[0].address != s.URL+"app.js" || items[1].address != "https://i.ytimg.com/a.jpg" || items[2].kind != "Видео" {
+	if len(items) != 4 || items[0].address != s.URL+"app.js" || items[1].address != "https://youtube.com/" || items[2].address != "https://i.ytimg.com/a.jpg" || items[3].kind != "Видео" {
 		t.Fatal(items)
 	}
 	if status, _ := checkResponse("JavaScript", 200, response{typ: "text/html", data: []byte("<html>")}); status != Failed {
@@ -229,5 +229,101 @@ func TestExcludedHostsDoNotBecomeSuggestions(t *testing.T) {
 		if err != nil || path.Action != want {
 			t.Fatal(path, err)
 		}
+		report := Report{Steps: []Step{{Host: host}, {Label: "Видео"}}}
+		report.SetRoutes(Routes(c, p.ID))
+		if report.Steps[0].Route != string(want) || report.Steps[0].Profile != path.ProfileID || report.Steps[1].Route != "" {
+			t.Fatal(report.Steps)
+		}
+	}
+}
+
+func TestRequiredPartialRetriedAndPreferredNonBlocking(t *testing.T) {
+	var count atomic.Int32
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if count.Add(1) == 2 {
+			fmt.Fprint(w, "ready")
+			return
+		}
+		w.WriteHeader(429)
+	}))
+	defer h.Close()
+	check := Checks([]Spec{{URL: h.URL}}, false, nil, nil)
+	if !check.Verify(t.Context(), core.Node{}, &net.Dialer{}) || count.Load() != 2 {
+		t.Fatal("no retry on inconclusive result")
+	}
+	if check.Verify(t.Context(), core.Node{}, &net.Dialer{}) || count.Load() != 4 {
+		t.Fatal("accepted persistent partial")
+	}
+	if !Checks([]Spec{{URL: h.URL, Mode: Preferred}}, false, nil, nil).Verify(t.Context(), core.Node{}, &net.Dialer{}) || count.Load() != 5 {
+		t.Fatal("preferred blocked")
+	}
+}
+
+func TestConfirmedFailureWithoutReplacementBlocks(t *testing.T) {
+	p := core.Profile{ID: "profile", Nodes: []core.Node{{ID: "old", Protocol: "fake"}}, Rules: []core.Rule{{Action: core.Via, Match: core.All}}}
+	c, err := core.New(core.Config{Profiles: []core.Profile{p}, BlockOnFailure: true}, map[string]core.Driver{"fake": driver{}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if err := c.Connect(t.Context(), p.ID); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := c.Status(p.ID)
+	sites := []Spec{{URL: "http://example.org/"}}
+	results, _ := Recover(t.Context(), c, st, sites, Checks(sites, true, nil, nil), time.Millisecond)
+	after, _ := c.Status(p.ID)
+	route, _ := c.Route("example.org")
+	if Accepted(results) || after.State != core.Failed || route.Action != core.Block {
+		t.Fatal(results, after, route)
+	}
+	if _, err := c.DialContext(t.Context(), "tcp", "example.org:443"); err != core.ErrBlocked {
+		t.Fatal(err)
+	}
+}
+
+func TestFirstSelectionRequiresServiceResources(t *testing.T) {
+	// A successful HTTP document on its own cannot verify a catalog service.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "<html><title>Loading</title></html>")
+	}))
+	defer server.Close()
+	saved := current.Swap(&Catalog{Services: []Service{{ID: "test", URL: server.URL}}})
+	defer current.Store(saved)
+	spec := Spec{URL: server.URL, Service: "test"}
+	report := Probe(t.Context(), spec, (&net.Dialer{}).DialContext, Options{Candidate: true})
+	if report.Status != 200 || !report.Blocks() || report.State != Partial || report.Steps[len(report.Steps)-1].Label != "JavaScript" {
+		t.Fatal(report)
+	}
+}
+
+type closedEndpoint struct{ calls atomic.Int32 }
+
+func (d *closedEndpoint) DialContext(_ context.Context, _, addr string) (net.Conn, error) {
+	d.calls.Add(1)
+	if addr != "youtube.com:443" {
+		return nil, core.ErrDestination
+	}
+	c, peer := net.Pipe()
+	peer.Close()
+	return c, nil
+}
+
+func TestOverviewHTTPSRequiresLiveConnectionAndSameRoute(t *testing.T) {
+	d := new(closedEndpoint)
+	c, err := core.New(core.Config{Block: []core.Rule{{Match: core.Domain, Value: "blocked.example", Action: core.Block}}}, nil, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	path, _ := c.Route("youtube.com")
+	if msg := HTTPS(t.Context(), c, "youtube.com", path); !strings.Contains(msg, "прервано") || d.calls.Load() != 1 {
+		t.Fatal(msg, d.calls.Load())
+	}
+	blocked, _ := c.Route("blocked.example")
+	HTTPS(t.Context(), c, "blocked.example", blocked)
+	HTTPS(t.Context(), c, "blocked.example", path)
+	if d.calls.Load() != 1 {
+		t.Fatal("attempt to bypass block or stale route")
 	}
 }

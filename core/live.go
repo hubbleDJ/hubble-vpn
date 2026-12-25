@@ -151,6 +151,41 @@ func (c *Core) DialProfile(ctx context.Context, id string, session uint64, netwo
 	return e.dial(ctx, network, address)
 }
 
+// HoldRoutes closes the gap between installing a new capture and starting
+// the requested sessions. Disconnect still releases a profile immediately.
+func (c *Core) HoldRoutes(ids []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.blockOnFailure || c.closed {
+		return
+	}
+	for _, id := range ids {
+		if p := c.profiles[id]; p != nil && p.active == nil && p.pending == nil && p.lastError == "" {
+			p.lastError = ErrLost.Error()
+		}
+	}
+}
+
+// ConfirmAccessFailure is called only after a second, session-pinned check.
+// Block new flows immediately when fail-closed routing is enabled. Keep the
+// session until the pending failover has either committed or returned.
+func (c *Core) ConfirmAccessFailure(id string, session uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.profiles[id]
+	if c.closed || p == nil || p.active == nil || p.active.id != session {
+		return false
+	}
+	if p.quarantine == nil {
+		p.quarantine = make(map[string]time.Time)
+	}
+	p.quarantine[p.active.choice.node.ID] = time.Now().Add(15 * time.Minute)
+	if c.blockOnFailure {
+		p.accessLost = session
+	}
+	return c.blockOnFailure
+}
+
 // FailSession retires an unhealthy session without changing its routes to
 // direct. A delayed check must not tear down a replacement or a manual stop.
 func (c *Core) FailSession(id string, session uint64) {
@@ -163,6 +198,9 @@ func (c *Core) FailSession(id string, session uint64) {
 	old := p.active
 	p.active = nil
 	p.lastError = ErrLost.Error()
+	if p.accessLost == session {
+		p.lastError = ErrAccess.Error()
+	}
 	c.mu.Unlock()
 	_ = release(old)
 }

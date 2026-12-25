@@ -194,6 +194,13 @@ func worker(ctx context.Context) error {
 			OpenVPNTransport: func(d openvpn.Driver) core.Driver { return delegated{Driver: d, client: client, outside: outside} },
 			Credentials:      auth,
 		}}
+		app.checkUplink = func(ctx context.Context) error {
+			u := outside.probeUplink()
+			if u == nil {
+				return errUplink
+			}
+			return checkInternet(ctx, *u)
+		}
 		app.startCapture = func(k *core.Core, mode string) (*capture, error) { return outside.start(life, client, k, mode) }
 		board := newBoard(life, app, home, binaries+"/management.pyz")
 		board.initialize()

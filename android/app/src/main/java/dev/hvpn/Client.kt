@@ -43,6 +43,14 @@ data class Rules(val id: String, val name: String, val icon: Int,
     operator fun get(action: Action) = entries[action].orEmpty()
     val count get() = entries.values.sumOf { it.size }
     fun replace(action: Action, lines: List<String>) = copy(entries = entries + (action to lines))
+    val allTraffic get() = this[Action.VIA].containsAll(defaultRoutes)
+    fun withAllTraffic(enabled:Boolean):Rules {
+        val via=this[Action.VIA]
+        return replace(Action.VIA, if(enabled) via+(defaultRoutes-via.toSet()) else via-defaultRoutes)
+    }
+    private companion object {
+        val defaultRoutes=listOf("ip_cidr:0.0.0.0/0","ip_cidr:::/0")
+    }
 }
 data class Event(val profile: String, val time: String, val title: String, val message: String, val error: Boolean, val measurement:Boolean=false)
 data class Stored(val id:String, val name:String, val type:String, val dependencies:Set<String>?=null)

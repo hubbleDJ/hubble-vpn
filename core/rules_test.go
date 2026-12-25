@@ -163,3 +163,29 @@ func TestDirectIsExplicitAndIndependent(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+func TestDualDefaultsCoverNamesExceptExclusions(t *testing.T) {
+	for _, both := range []bool{false, true} {
+		p := profile("vpn")
+		p.Rules = []core.Rule{
+			{Match: core.CIDR, Value: "0.0.0.0/0", Action: core.Via},
+			{Match: core.DomainSuffix, Value: "ru", Action: core.Ignore},
+			{Match: core.CIDR, Value: "10.0.0.0/8", Action: core.Ignore},
+			{Match: core.Domain, Value: "blocked.ru", Action: core.Block},
+		}
+		names := core.Direct
+		if both {
+			p.Rules = append(p.Rules, core.Rule{Match: core.CIDR, Value: "::/0", Action: core.Via})
+			names = core.Via
+		}
+		c := create(t, core.Config{Profiles: []core.Profile{p}}, fakeDriver{})
+		if err := c.Connect(t.Context(), p.ID); err != nil {
+			t.Fatal(err)
+		}
+		for host, want := range map[string]core.Action{"youtube.com": names, "i.ytimg.com": names, "www.instagram.com": names, "web.telegram.org": names, "2001:db8::1": names, "192.0.2.1": core.Via, "10.0.0.1": core.Direct, "service.ru": core.Direct, "blocked.ru": core.Block} {
+			if actual, err := c.Route(host); err != nil || actual.Action != want {
+				t.Error(both, host, actual, err)
+			}
+		}
+	}
+}

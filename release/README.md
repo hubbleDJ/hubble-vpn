@@ -31,7 +31,7 @@ python3 -B release/prepare.py
 
 ```sh
 xcrun swiftc -swift-version 5 -parse-as-library macos/App/Updates.swift macos/Tests/ResumeCheck.swift -o build/ResumeCheck
-build/ResumeCheck dist/v0.4.9 --online
+build/ResumeCheck dist/v0.4.10 --online
 (cd android && ./gradlew :app:testLiveDebugUnitTest --tests dev.hvpn.UpdateDownloadTest)
 ```
 

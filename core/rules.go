@@ -71,6 +71,7 @@ func hostname(raw string) (string, bool) {
 
 func compile(rules []Rule, general bool) ([]matcher, error) {
 	out := make([]matcher, 0, len(rules))
+	var via4, via6 bool
 	for i, r := range rules {
 		bad := fmt.Errorf("invalid routing rule %d", i+1)
 		if r.Action != Block && (general || (r.Action != Via && r.Action != Ignore)) {
@@ -97,6 +98,12 @@ func compile(rules []Rule, general bool) ([]matcher, error) {
 				return nil, bad
 			}
 			m.prefix = p.Masked()
+			// The pair of default routes means "all except exclusions".
+			// A single family must never capture names of unknown family.
+			if r.Action == Via && p.Bits() == 0 {
+				via4 = via4 || p.Addr().Is4()
+				via6 = via6 || p.Addr().Is6()
+			}
 		case All:
 			if r.Value != "" {
 				return nil, bad
@@ -105,6 +112,9 @@ func compile(rules []Rule, general bool) ([]matcher, error) {
 			return nil, bad
 		}
 		out = append(out, m)
+	}
+	if via4 && via6 {
+		out = append(out, matcher{Rule: Rule{Action: Via, Match: All}})
 	}
 	return out, nil
 }
@@ -204,7 +214,8 @@ func (c *Core) pick(d destination, tcpTarget string) (Route, *egress, error) {
 		case Block:
 			return Route{ProfileID: p.id, Action: Block}, nil, nil
 		case Via:
-			if c.blockOnFailure && p.active == nil && (p.pending != nil || p.lastError != "") {
+			if c.blockOnFailure && ((p.active == nil && (p.pending != nil || p.lastError != "")) ||
+				(p.active != nil && p.accessLost == p.active.id)) {
 				return Route{ProfileID: p.id, Action: Block}, nil, nil
 			}
 			if p.active != nil {

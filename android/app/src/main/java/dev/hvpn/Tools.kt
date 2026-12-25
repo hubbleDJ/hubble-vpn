@@ -53,7 +53,7 @@ import androidx.compose.ui.input.pointer.pointerInput
         V(28);Line();V(24)
         if(vm.queued(Command.CHECK)) { LinearProgressIndicator(Modifier.fillMaxWidth());V(12) }
         vm.result?.let {T(it,15,Secondary);V(18)}
-        if(tv){T("Проверь, через какой профиль пройдёт запрос.",14,Muted);V(80)}
+        if(tv){T("При активной маршрутизации проверяем HTTPS без пути и параметров.",14,Muted);V(80)}
         T("Порядок профилей",19,weight=570);V(16)
         vm.data.profiles.forEachIndexed { i,p ->
             Hit(Modifier.fillMaxWidth().heightIn(min=65.dp),label=p.name,onClick={vm.selectProfile(p.id)}) {

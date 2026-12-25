@@ -105,3 +105,113 @@ func TestRecoveryResumesLongPool(t *testing.T) {
 		}
 	})
 }
+
+func TestConfirmedFailureCannotWinLatencyReview(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x, y := profile("x"), profile("y")
+		x.Nodes = append(x.Nodes, core.Node{ID: "two", Protocol: "test"})
+		cfg := core.Config{Profiles: []core.Profile{x, y}, BlockOnFailure: true}
+		c := create(t, cfg, fakeDriver{})
+		if err := c.Restore(t.Context(), "x", "one"); err != nil {
+			t.Fatal(err)
+		}
+		st, _ := c.Status("x")
+		if !c.ConfirmAccessFailure("x", st.SessionID) {
+			t.Fatal("not confirmed")
+		}
+		if path, _ := c.Route("x.test"); path.Action != core.Block {
+			t.Fatal("still routed", path)
+		}
+		if err := c.Connect(t.Context(), "y"); err != nil {
+			t.Fatal("quarantine escaped profile", err)
+		}
+		if err := c.Apply(cfg, map[string]core.Driver{"test": fakeDriver{}}); err != nil {
+			t.Fatal(err)
+		}
+		allow := core.CandidateChecks{Verify: func(context.Context, core.Node, core.Dialer) bool { return true }}
+		if err := c.Failover(t.Context(), "x", st.SessionID, allow); err != nil {
+			t.Fatal(err)
+		}
+		if c.ConfirmAccessFailure("x", st.SessionID) {
+			t.Fatal("stale confirmation")
+		}
+		active, _ := c.Status("x")
+		if active.NodeID != "two" {
+			t.Fatal(active)
+		}
+		try := func(checks core.CandidateChecks) error {
+			return c.ReplaceRanked(t.Context(), "x", active.SessionID, []string{"one"}, 0, checks)
+		}
+		time.Sleep(14 * time.Minute)
+		if try(allow) == nil {
+			t.Fatal("returned before quarantine expired")
+		}
+		time.Sleep(time.Minute)
+		if try(core.CandidateChecks{}) == nil {
+			t.Fatal("returned without verification")
+		}
+		if try(core.CandidateChecks{Verify: func(context.Context, core.Node, core.Dialer) bool { return false }}) == nil {
+			t.Fatal("returned despite failed verification")
+		}
+		if err := try(allow); err != nil {
+			t.Fatal(err)
+		}
+		if path, _ := c.Route("x.test"); path.Action != core.Via {
+			t.Fatal(path)
+		}
+	})
+}
+
+func TestQuarantineDoesNotStopAutomaticRetryUnderProtocolPolicy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := profile("x")
+		p.ProtocolPolicy = "only:vless"
+		p.Nodes = []core.Node{
+			{ID: "one", Protocol: "test", Family: "vless"},
+			{ID: "other", Protocol: "test", Family: "trojan"},
+		}
+		c := create(t, core.Config{Profiles: []core.Profile{p}, BlockOnFailure: true}, fakeDriver{})
+		if err := c.Restore(t.Context(), p.ID, "one"); err != nil {
+			t.Fatal(err)
+		}
+		st := status(t, c, p.ID)
+		c.ConfirmAccessFailure(p.ID, st.SessionID)
+		c.FailSession(p.ID, st.SessionID)
+		retry := core.Selection{RetryFailed: true, FirstReady: true, Candidates: core.CandidateChecks{
+			Verify: func(_ context.Context, n core.Node, _ core.Dialer) bool { return n.ID == "one" },
+		}}
+		if err := c.Select(t.Context(), p.ID, retry); !errors.Is(err, core.ErrAccess) {
+			t.Fatal("expected a retryable failure", err)
+		}
+		if st := status(t, c, p.ID); st.State != core.Failed || st.LastError != core.ErrAccess.Error() {
+			t.Fatal(st)
+		}
+		time.Sleep(15 * time.Minute)
+		if err := c.Select(t.Context(), p.ID, retry); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestHoldRoutesDuringNetworkRestoration(t *testing.T) {
+	c := create(t, core.Config{BlockOnFailure: true, Profiles: []core.Profile{profile("x"), profile("y")}}, fakeDriver{})
+	c.HoldRoutes([]string{"x"})
+	for host, want := range map[string]core.Action{"x.test": core.Block, "y.test": core.Direct} {
+		if r, _ := c.Route(host); r.Action != want {
+			t.Fatal(host, r)
+		}
+	}
+	if err := c.Connect(t.Context(), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := c.Route("x.test"); r.Action != core.Via {
+		t.Fatal(r)
+	}
+	c.HoldRoutes([]string{"y"})
+	if err := c.Disconnect("y"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := c.Route("y.test"); r.Action != core.Direct {
+		t.Fatal(r)
+	}
+}

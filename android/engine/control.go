@@ -93,6 +93,7 @@ type response struct {
 	Servers         []descriptor
 	Status          []core.Status
 	Route           *core.Route
+	HTTPS           string `json:",omitempty"`
 	Ping            map[string]int64
 }
 type engine struct {
@@ -100,6 +101,7 @@ type engine struct {
 	core      *core.Core
 	up        *uplink
 	capture   *packet.Stack
+	offline   bool
 	config    core.Config
 	transport *driver
 	geo       map[string]core.Set
@@ -582,6 +584,9 @@ func (e *engine) execute(r request, out *response) error {
 		route, err := e.core.Route(r.Host)
 		if err == nil {
 			out.Route = &route
+			if e.capture != nil {
+				out.HTTPS = sitecheck.HTTPS(ctx, e.core, r.Host, route)
+			}
 		}
 		return err
 	case "connect", "reconnect":
@@ -597,6 +602,11 @@ func (e *engine) execute(r request, out *response) error {
 		return e.pingSource(ctx, r, out)
 	case "ping":
 		return e.ping(ctx, r, out)
+	case "network-down", "network-up":
+		if e.capture == nil {
+			return core.ErrBinding
+		}
+		e.networkChanged(r.Op == "network-up")
 	case "status":
 	default:
 		return core.ErrConfig
@@ -630,7 +640,7 @@ func (e *engine) run(r request) (out response) {
 		case core.ErrAccess:
 			out.Error = "Не удалось выполнить проверку через сервер."
 			if r.Op == "connect" || r.Op == "reconnect" || r.Op == "attach" {
-				out.Error = "Ни один сервер не прошёл проверку всех сайтов профиля."
+				out.Error = "Не удалось подтвердить доступ ко всем обязательным сайтам профиля."
 			}
 		case core.ErrPolicy:
 			out.Error = "Нет доступных серверов среди разрешённых протоколов. Проверь настройки профиля."

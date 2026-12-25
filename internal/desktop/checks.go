@@ -176,6 +176,11 @@ func (b *board) recoverUnhealthy(ctx context.Context, k *core.Core, start core.S
 	if ctx.Err() != nil || live != k || !b.wanted[id] {
 		return true
 	}
+	if serviceFailure && after.State == core.Failed && after.LastError == core.ErrAccess.Error() {
+		b.remember(id, "engine_lost")
+		b.log.add(object{"profileId": id, "trigger": "switch_failed", "error": "Обязательная проверка не пройдена. Трафик заблокирован до подключения. Сервер исключён на 15 минут."}, false)
+		b.flush()
+	}
 	if serviceFailure && after.SessionID == st.SessionID && after.State == core.Connected {
 		b.publishAccess(id, samplesFor(failedSites, confirmed, at))
 		b.measured[id] = time.Now()
@@ -190,9 +195,9 @@ func (b *board) recoverUnhealthy(ctx context.Context, k *core.Core, start core.S
 		b.flush()
 	}
 	if err == nil || errors.Is(err, core.ErrCleanup) {
-		if results, ok := review.results[after.NodeID]; ok && after.SessionID != st.SessionID {
+		if _, ok := review.results[after.NodeID]; ok && after.SessionID != st.SessionID {
 			b.remember(id, "auto")
-			b.publishAccess(id, results)
+			b.publishAccess(id, review.selected(k, after))
 			b.measured[id] = time.Now()
 		}
 	} else if after.SessionID == st.SessionID && after.State == core.Connected {
@@ -480,7 +485,7 @@ func (b *board) selectMeasured(ctx context.Context, k *core.Core, start core.Sta
 		if err == nil || errors.Is(err, core.ErrCleanup) {
 			if _, passed := review.results[after.NodeID]; passed && after.SessionID != st.SessionID {
 				b.remember(id, "auto")
-				b.publishAccess(id, review.results[after.NodeID])
+				b.publishAccess(id, review.selected(k, after))
 				b.measured[id] = time.Now()
 			}
 			return false

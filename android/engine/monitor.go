@@ -63,7 +63,7 @@ func resultFor(r sitecheck.Report) siteCheck {
 	return v
 }
 func (v siteCheck) blocks() bool {
-	return v.Mode == sitecheck.Required && v.State == sitecheck.Failed
+	return (sitecheck.Report{Mode: v.Mode, State: v.State}).Blocks()
 }
 func checkSites(ctx context.Context, sites []string, d core.Dialer) []int64 {
 	ms, _ := inspectSites(ctx, sites, d)
@@ -218,9 +218,28 @@ func (m *monitor) publish(s *core.Status, out *response) {
 		out.setExit(s.ProfileID, v)
 	}
 }
+
+// Keep the VpnService TUN and its rules throughout an outage. Restart only
+// background probes, dropping the old network's retry timers and samples.
+func (e *engine) networkChanged(online bool) {
+	e.offline = !online
+	e.startMonitor()
+	if online {
+		for _, p := range e.config.Profiles {
+			if st, err := e.core.Status(p.ID); err == nil && st.SessionID != 0 {
+				e.monitor.requestReview(p.ID, st.SessionID)
+			}
+		}
+	}
+}
+
 func (e *engine) startMonitor() {
 	if e.monitor != nil {
 		e.monitor.cancel()
+		e.monitor = nil
+	}
+	if e.offline {
+		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := &monitor{cancel: cancel, samples: map[string]sample{}}

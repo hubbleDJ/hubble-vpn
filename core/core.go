@@ -40,6 +40,9 @@ type profile struct {
 	lastError   string
 	lastSuccess string
 	cursor      recoveryCursor
+	// Scoped to the profile. Another profile can require different sites.
+	quarantine map[string]time.Time
+	accessLost uint64
 }
 
 type attempt struct {
@@ -254,6 +257,27 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 	a := &attempt{id: c.nextID, cancel: cancel, checks: checks, parallel: opts.Candidates.Verify != nil}
 	a.fast = opts.FirstReady && a.parallel && (p.active == nil || session != 0)
 	plan, spec := c.selectionPlan, &profile{id: p.id, nodes: p.nodes}
+	waitingForRetest := false
+	if len(p.quarantine) != 0 {
+		// Never mutate configured nodes or a concurrent probe snapshot.
+		spec.nodes = slices.Clone(p.nodes)
+		now := time.Now()
+		var quarantined, available bool
+		for i, n := range spec.nodes {
+			if n.Disabled || plan.drivers[n.Protocol] == nil {
+				continue
+			}
+			if until, found := p.quarantine[n.ID]; found && (now.Before(until) || checks.Verify == nil) {
+				spec.nodes[i].Disabled = true
+				quarantined = true
+			} else {
+				available = true
+			}
+		}
+		// If only forbidden protocols remain, ErrPolicy would permanently
+		// stop automatic recovery even after the quarantine expires.
+		waitingForRetest = quarantined && !available
+	}
 	var current Node
 	if p.active != nil {
 		current = p.active.choice.node
@@ -280,7 +304,9 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 
 	var e *egress
 	var err error
-	if !a.fast && session != 0 {
+	if waitingForRetest {
+		err = ErrAccess
+	} else if !a.fast && session != 0 {
 		var choices []candidate
 		for _, node := range ranked {
 			for _, n := range spec.nodes {
@@ -375,6 +401,8 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 	e.firstReady = a.fast && spec.lastSuccess == ""
 	p.cursor = recoveryCursor{}
 	p.active = e
+	p.accessLost = 0
+	delete(p.quarantine, e.choice.node.ID)
 	p.lastError = ""
 	p.lastSuccess = e.choice.node.ID
 	if e.done != nil {

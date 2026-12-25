@@ -119,6 +119,21 @@ private fun icons(index:Int)=if(index==0) R.drawable.i_mappin else R.drawable.i_
         }}
     }
 }
+@Composable private fun AllTraffic(r:Rules) {
+    val vm=Model.current
+    if(vm.action!=Action.VIA)return
+    Hit(Modifier.fillMaxWidth().heightIn(min=48.dp),label="Весь трафик",selected=r.allTraffic,onClick={
+        vm.draft=r.withAllTraffic(!r.allTraffic)
+        vm.line=0
+    }) {
+        Checkbox(r.allTraffic,null,Modifier.padding(5.dp))
+        Column(Modifier.weight(1f)) {
+            T("Весь трафик",14,Ink,550)
+            T("Кроме правил «Игнор» и блокировок",12,Muted)
+        }
+    }
+}
+
 @Composable private fun Lines(r:Rules) {
     val vm=Model.current
     val tv=TV.current
@@ -195,7 +210,7 @@ private fun icons(index:Int)=if(index==0) R.drawable.i_mappin else R.drawable.i_
             Line();V(15)
             Row {
                 Column(Modifier.weight(.56f)) {
-                    ActionList(r,true);Line();V(10)
+                    ActionList(r,true);AllTraffic(r);Line();V(10)
                     Btn("GeoSite / GeoIP",R.drawable.i_globe,Modifier.fillMaxWidth(),click=catalog)
                 }
                 H(18);Box(Modifier.width(1.dp).height(315.dp).background(Hair));H(18)
@@ -204,7 +219,7 @@ private fun icons(index:Int)=if(index==0) R.drawable.i_mappin else R.drawable.i_
             V(10);Confirm("Сохранить",cancel){vm.commit()}
         } else {
             if(users.isNotEmpty()) Hint("Изменения затронут подключение $users")
-            V(8);ActionList(r);V(16);Lines(r)
+            V(8);ActionList(r);AllTraffic(r);V(16);Lines(r)
             V(8);Row(verticalAlignment=Alignment.CenterVertically) {
                 T("GeoSite / GeoIP",17,Ink,560,Modifier.weight(1f));Link("Каталог",click=catalog)
             }

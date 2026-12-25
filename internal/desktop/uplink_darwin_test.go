@@ -203,16 +203,35 @@ func TestRuntimeRollback(t *testing.T) {
 	state := call("state", nil)
 	runtime := state["runtime"].(object)
 	home := runtime["profiles"].(object)["home"].(object)
-	if s.TUN != "" || runtime["enforcementActive"] != false || home["requested"] != false || home["recovery"] != nil ||
+	if s.TUN != "" || runtime["enforcementActive"] != false || runtime["waitingForNetwork"] != true || home["requested"] != true || home["recovery"] == nil ||
 		state["readiness"].(object)["problem"] != uplinkMessage(errInternet) {
-		t.Fatal("dashboard claimed active routing or an automatic retry")
+		t.Fatal("dashboard did not distinguish waiting from active routing")
 	}
 	if _, msg := b.execute(t.Context(), commandData{Action: "reconnect-profile", ProfileID: "home"}, profile{}, true); msg != s.Problem {
 		t.Fatal("background attempt was not paused", msg)
 	}
+	a.checkUplink = func(ctx context.Context) error {
+		if offline.Load() {
+			return errInternet
+		}
+		return nil
+	}
+	b.mu.Lock()
+	b.resumeNetwork()
+	if b.probeDelay == 0 || b.currentCapture() != nil {
+		t.Fatal("unsuccessful preflight should back off without installing routes")
+	}
+	b.probeAfter = time.Time{}
+	b.mu.Unlock()
 	offline.Store(false)
-	run(object{"action": "start-routing", "profileId": core.General})
-	waitProfiles(t, a, "idle", "idle", "connected")
+	go b.maintain()
+	waitProfiles(t, a, "idle", "connected", "connected")
+	restored := call("state", nil)["runtime"].(object)
+	if restored["waitingForNetwork"] != false || restored["enforcementActive"] != true {
+		t.Fatal("automatic recovery did not restore routing")
+	}
+	run(object{"action": "stop-routing", "profileId": core.General})
+	waitProfiles(t, a, "idle", "idle", "idle")
 }
 
 type unreachableNodes struct{ testDriver }
@@ -290,4 +309,89 @@ func TestStaleUplinkProbe(t *testing.T) {
 	if s.Problem != "" || s.TUN == "" {
 		t.Fatal("stale check tore down new capture")
 	}
+}
+
+func TestStopDuringNetworkRecovery(t *testing.T) {
+	a := fixture(t)
+	b := newBoard(t.Context(), a, t.TempDir(), "unused")
+	if err := os.Mkdir(b.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.pub = publication{State: []byte("{}"), Geo: object{}, prefs: preferences{Profiles: []profile{{ID: core.General, Type: "direct"}}}}
+	call, run := panelClient(t, a, "")
+	began, finished := make(chan struct{}), make(chan struct{})
+	a.checkUplink = func(ctx context.Context) error {
+		close(began)
+		<-ctx.Done()
+		return nil // even a late successful check must not override Stop
+	}
+	run(object{"action": "start-routing", "profileId": core.General})
+	link := b.currentCapture()
+	link.cause = errUplinkLost
+	stop := link.stop
+	link.stop = func() {}
+	stop()
+	waitProfiles(t, a, "idle", "idle", "idle")
+	go func() {
+		b.mu.Lock()
+		b.resumeNetwork()
+		b.mu.Unlock()
+		close(finished)
+	}()
+	select {
+	case <-began:
+	case <-time.After(time.Second):
+		t.Fatal("no recovery probe")
+	}
+	run(object{"action": "stop-routing", "profileId": core.General})
+	select {
+	case <-finished:
+	case <-time.After(time.Second):
+		t.Fatal("stop did not cancel the probe")
+	}
+	state := call("state", nil)
+	rt := state["runtime"].(object)
+	if rt["waitingForNetwork"] != false || rt["enforcementActive"] != false ||
+		rt["profiles"].(object)[core.General].(object)["requested"] != false || state["readiness"].(object)["problem"] != "" {
+		t.Fatal("stale recovery after stop")
+	}
+}
+
+func TestFirstStartWithoutNetworkRestoresOnlyGeneral(t *testing.T) {
+	a := fixture(t)
+	b := newBoard(t.Context(), a, t.TempDir(), "unused")
+	if err := os.Mkdir(b.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.pub = publication{State: []byte("{}"), Geo: object{"nextCheckAt": float64(time.Now().Add(time.Hour).UnixMilli())}, prefs: preferences{Profiles: []profile{
+		{ID: "home", Type: "openvpn", AutoConnect: true},
+		{ID: core.General, Type: "direct"},
+	}}}
+	start := a.startCapture
+	var captures atomic.Int32
+	a.startCapture = func(k *core.Core, mode string) (*capture, error) {
+		if captures.Add(1) == 1 {
+			return nil, errUplink
+		}
+		return start(k, mode)
+	}
+	a.checkUplink = func(context.Context) error { return nil }
+	call, run := panelClient(t, a, "")
+	call("action", object{"action": "start-routing", "profileId": core.General})
+	deadline := time.Now().Add(time.Second)
+	for call("state", nil)["runtime"].(object)["waitingForNetwork"] != true {
+		if time.Now().After(deadline) {
+			t.Fatal("lost the first request during a network outage")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if b.activated() {
+		t.Fatal("unsuccessful first start armed future launches")
+	}
+	go b.maintain()
+	waitProfiles(t, a, "idle", "idle", "connected")
+	if call("state", nil)["readiness"].(object)["activated"] != true || captures.Load() != 2 {
+		t.Fatal("did not recover exactly once")
+	}
+	run(object{"action": "stop-routing", "profileId": core.General})
 }

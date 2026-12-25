@@ -20,6 +20,7 @@ type request struct {
 	verify                             core.CandidateChecks
 	push                               *openvpn.Push
 	background                         bool
+	holdRoutes                         []string
 	AppID                              string `json:",omitempty"`
 	Path                               string
 	Body                               json.RawMessage `json:",omitempty"`
@@ -36,6 +37,7 @@ type row struct {
 	Seconds, MS                            int64
 }
 type snapshot struct {
+	path                        core.Route
 	Panel                       json.RawMessage `json:",omitempty"`
 	Version                     int
 	Service, Loaded             bool
@@ -72,7 +74,9 @@ type controller struct {
 	kernel       *core.Core
 	meta         []row
 	issue        string
-	rollback     error // Keep automatic retries from repeatedly taking over a broken link.
+	rollback     error // Wait for a read-only network check before the next takeover.
+	checkUplink  func(context.Context) error
+	linkEpoch    uint64
 	otherVPN     string
 	tun          *capture
 	mode         string
@@ -179,7 +183,7 @@ func describe(reason string) string {
 	case core.ErrLatency.Error():
 		return "При открытии соединения задержка превысила порог."
 	case core.ErrAccess.Error():
-		return "Не удалось подобрать сервер с доступом ко всем сайтам профиля. Подробности в истории переключений."
+		return "Не удалось подтвердить доступ ко всем обязательным сайтам профиля. Подробности в истории переключений."
 	case context.DeadlineExceeded.Error():
 		return "Истекло время ожидания ответа."
 	case core.ErrTLS.Error():
@@ -209,7 +213,7 @@ func (a *controller) status(notice string) snapshot {
 	s := snapshot{Version: apiVersion, Service: a.service, Problem: a.issue, Loaded: a.kernel != nil,
 		Profiles: []row{}, Notice: notice}
 	if a.rollback != nil {
-		s.Problem = uplinkMessage(a.rollback)
+		s.Problem = recoveryMessage(a.rollback)
 	}
 	if a.tun != nil {
 		s.TUN = a.tun.name
@@ -299,6 +303,7 @@ func (a *controller) connect(r request) string {
 	return ""
 }
 func (a *controller) stopAll() {
+	a.linkEpoch++
 	if a.tun != nil {
 		a.tun.stop()
 		a.tun = nil
@@ -318,13 +323,23 @@ func (a *controller) stopAll() {
 func uplinkMessage(err error) string {
 	switch err {
 	case errUplink:
-		return "Нет прямого маршрута IPv4 через физическую сеть. Проверь Wi-Fi или Ethernet."
+		return "Нет прямого маршрута IPv4 через Wi-Fi или Ethernet. Ждём сеть для автоматического подключения."
 	case errUplinkLost:
-		return "Пропал прямой маршрут через физическую сеть. Hvpn снял свои маршруты и временный DNS. Повтори подключение вручную."
+		return "Пропал прямой маршрут через физическую сеть. Маршрутизация возобновится автоматически после восстановления сети."
 	case errInternet:
-		return "Не удалось установить TCP-соединение ни с одним из трёх контрольных адресов через физическую сеть. Hvpn снял свои маршруты и временный DNS. Повтори подключение вручную."
+		return "Нет подключения к интернету. Маршрутизация возобновится автоматически после восстановления сети."
 	}
 	return ""
+}
+
+func recoveryMessage(err error) string {
+	if msg := uplinkMessage(err); msg != "" {
+		return msg
+	}
+	if msg := dnsMessage(err); msg != "" {
+		return msg + " Повторим подключение автоматически."
+	}
+	return "Системная маршрутизация прервана. Повторим подключение автоматически."
 }
 
 // Checks can outlive a manual disconnect or a replacement capture. Never
@@ -395,7 +410,7 @@ func (a *controller) handle(r request) snapshot {
 	switch r.Action {
 	case "connect", "reconnect", "tun-on":
 		if a.rollback != nil && r.background {
-			return a.status(uplinkMessage(a.rollback))
+			return a.status(recoveryMessage(a.rollback))
 		}
 		if a.tun == nil && a.board != nil && a.board.modePending.Load() {
 			if problem := a.reload(); problem != "" {
@@ -412,8 +427,11 @@ func (a *controller) handle(r request) snapshot {
 			if a.startCapture == nil {
 				return a.status("Системная маршрутизация недоступна.")
 			}
+			a.linkEpoch++
 			a.issue = ""
+			retrying := a.rollback != nil || r.background
 			a.rollback = nil
+			a.kernel.HoldRoutes(r.holdRoutes)
 			link, err := a.startCapture(a.kernel, a.mode)
 			// The broker has installed the routes and temporary resolver. Test
 			// the actual outbound path before publishing a TUN or starting OTP.
@@ -435,11 +453,14 @@ func (a *controller) handle(r request) snapshot {
 			}
 			if err != nil {
 				if msg := uplinkMessage(err); msg != "" {
-					a.issue = msg
-					if err != errUplink {
-						a.rollback = err
-					}
+					a.rollback = err
 					return a.status(msg)
+				}
+				// A broker interrupted during setup can report a closed
+				// socket instead of a specific routing or DNS error.
+				if err == errDNS || retrying {
+					a.rollback = err
+					return a.status(recoveryMessage(err))
 				}
 				if msg := dnsMessage(err); msg != "" {
 					a.issue = msg
@@ -464,18 +485,10 @@ func (a *controller) handle(r request) snapshot {
 				defer a.mu.Unlock()
 				if a.tun == link {
 					a.stopAll()
-					if link.cause == errUplinkLost {
-						a.rollback = link.cause
-						return
+					a.rollback = link.cause
+					if a.rollback == nil {
+						a.rollback = errRoute
 					}
-					reason := dnsMessage(link.cause)
-					if link.cause == errRoute {
-						reason = "Системные маршруты больше не ведут в туннель Hvpn."
-					}
-					if reason == "" {
-						reason = "Проверь сетевое подключение и включи её снова."
-					}
-					a.issue = "Системная маршрутизация прервана. " + reason
 				}
 			}()
 		}
@@ -491,12 +504,15 @@ func (a *controller) handle(r request) snapshot {
 		}
 	case "stop":
 		a.stopAll()
+		a.rollback = nil
+		a.issue = ""
 	case "route":
 		target, err := a.kernel.Route(strings.TrimSpace(r.Host))
 		if err != nil {
 			return a.status("Введи домен или IP без порта и пути.")
 		}
 		s := a.status("")
+		s.path = target
 		switch target.Action {
 		case core.Block:
 			s.Route = "Заблокировано"

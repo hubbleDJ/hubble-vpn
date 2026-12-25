@@ -23,6 +23,7 @@ let daemonInstanceId = '';
 const historyState = {kind:'switches',profileId:'',items:[],nextBefore:null,loading:false,error:'',writeFailed:false,loadedAt:0,requestId:0};
 let readiness = {};
 let enforcementActive = false;
+let waitingForNetwork = false;
 let ipModeStatus = null;
 let geodataStatus = null;
 let saveQueue = Promise.resolve(true);
@@ -251,6 +252,7 @@ function acceptEnvelope(envelope,replacePreferences=true,submittedId='') {
     serverProbes.clear();for(const [key,value] of Object.entries(envelope.runtime.serverProbes||{}))serverProbes.set(key,value);
     accessResults.clear();for(const [key,value] of Object.entries(envelope.runtime.accessResults||{}))accessResults.set(key,value);
     enforcementActive=envelope.runtime.enforcementActive===true;
+    waitingForNetwork=!enforcementActive&&envelope.runtime.waitingForNetwork===true;
     ipModeStatus=envelope.runtime.ipMode||null;
     geodataStatus=envelope.runtime.geodata||null;
   }
@@ -567,7 +569,7 @@ function selectionLabel(r) {
 function connectionState(profile) {
   const r=getRuntime(profile);
   if(!daemonOnline||!daemonReady)return '<span class="connection-state"><span class="status-dot"></span>Состояние неизвестно</span>';
-  if(profile.type==='direct')return `<span class="connection-state ${enforcementActive?'live':''}"><span class="status-dot"></span>${enforcementActive?'Правила активны':'Маршрутизация не запущена'}</span>`;
+  if(profile.type==='direct')return `<span class="connection-state ${enforcementActive?'live':''}"><span class="status-dot"></span>${enforcementActive?'Правила активны':waitingForNetwork?'Ожидаем сеть':'Маршрутизация не запущена'}</span>`;
   if(selectionLabel(r))return `<span class="connection-state connecting">${icon('refresh','spin')}${esc(selectionLabel(r))}</span>`;
   if(connectionPending(profile))return `<span class="connection-state connecting">${icon('refresh','spin')}${reconnecting.has(profile.id)?'Переподключение…':'Подключение…'}</span>`;
   const recovering=recoveryStatus(r);
@@ -586,7 +588,7 @@ function startRoutingButton(extraClass='') {
   const starting=isBusy('start-routing','general');
   const disabled=!daemonOnline||!daemonReady||readiness.local||starting||isBusy('stop-routing','general');
   const hint=readiness.local?'Для запуска нужна системная служба Hvpn.':'Включить правила «Общего» без подключения VPN-профилей';
-  return `<button type="button" class="button${extraClass}" data-action="start-routing" data-profile="general" aria-label="Запустить маршрутизацию" title="${hint}"${disabled?' disabled':''}>${starting?icon('refresh','spin'):icon('power')}${starting?'Включение…':'Запустить'}</button>`;
+  return `<button type="button" class="button${extraClass}" data-action="start-routing" data-profile="general" aria-label="Запустить маршрутизацию" title="${hint}"${disabled?' disabled':''}>${starting?icon('refresh','spin'):icon('power')}${starting?'Включение…':waitingForNetwork?'Повторить сейчас':'Запустить'}</button>`;
 }
 function connectButton(profile,small=false,inline=false,compact=false) {
   const status=getRuntime(profile).status;
@@ -841,13 +843,13 @@ function mainPage() {
   const latencies = vpnProfiles.map(p => profileLatencyState(p,getRuntime(p),{online:daemonOnline,ready:daemonReady,supported:readiness.profileLatency===true}).value).filter(Number.isFinite);
   const average = latencies.length ? Math.round(latencies.reduce((a,b) => a+b,0) / latencies.length) : '—';
   const known=daemonOnline&&daemonReady;
-  const status=!known?'Состояние неизвестно':enforcementActive?'Маршрутизация активна':'Маршрутизация остановлена';
-  const control=!enforcementActive?startRoutingButton(' summary-stop'):`<button type="button" class="button summary-stop" data-action="stop-routing" data-profile="general"${!known||isBusy('stop-routing','general')?' disabled':''} title="Остановить маршрутизацию и все VPN-подключения">${icon('power')}Остановить</button>`;
+  const status=!known?'Состояние неизвестно':enforcementActive?'Маршрутизация активна':waitingForNetwork?'Ожидаем восстановления сети':'Маршрутизация остановлена';
+  const control=!enforcementActive&&!waitingForNetwork?startRoutingButton(' summary-stop'):`<button type="button" class="button summary-stop" data-action="stop-routing" data-profile="general"${!known||isBusy('stop-routing','general')?' disabled':''} title="Остановить маршрутизацию и все VPN-подключения">${icon('power')}Остановить</button>`;
   return `<div class="overview-head"><div class="overview-title"><h1><span class="status-dot ${known&&enforcementActive?'live':''}"></span>${status}</h1>${control}</div>
     ${updateInfo.available?`<a class="text-link" href="#settings/updates">${icon('refresh')}Доступно обновление Hubble VPN · ${esc(updateInfo.available)} ${icon('chevron')}</a>`:''}
     <form class="route-test" id="route-test">
       <label class="search">${icon('search')}<input class="input" id="route-query" aria-label="Ссылка, домен или IP" placeholder="Домен или IP-адрес" required spellcheck="false" autocomplete="off" value="${esc(routeQuery)}"></label>
-      <button class="button primary" type="submit" ${readiness.local||!daemonReady?'disabled':''}>Проверить</button>
+      <button class="button primary" type="submit" title="Проверить маршрут и HTTPS без пути и параметров" ${readiness.local||!daemonReady?'disabled':''}>Проверить</button>
       <output for="route-query" aria-live="polite">${esc(routeAnswer)}</output>
     </form></div>
     <div class="overview-body"><section class="overview-summary" aria-label="Обзор подключений">
@@ -1818,7 +1820,7 @@ function accessTab(p){
     </article>`;
   }).join('');
   return `<section class="panel access-panel">
-    <div class="panel-head"><div><h2>Проверка доступа</h2><p>Запросы идут через «${esc(p.name)}». В результатах показаны маршруты для обычного трафика.</p></div>
+    <div class="panel-head"><div><h2>Проверка доступа</h2><p>Запросы идут через «${esc(p.name)}». Под доменами указан маршрут обычного трафика.</p></div>
     ${checks.length?`<button class="button" data-action="check-access-all" data-profile="${esc(p.id)}" ${!context||results.some(x=>x?.status==='checking')?'disabled':''}>${icon('activity')}Проверить все</button>`:''}</div>
     <form id="access-form" class="service-form" data-profile="${esc(p.id)}">
       <label class="field"><span>Сервис</span><select data-service-choice="${esc(p.id)}"><option value="">Свой адрес</option>${choices}</select></label>
@@ -1828,7 +1830,7 @@ function accessTab(p){
       <button class="button primary" type="submit">${icon(draft.id?'check':'plus')}${draft.id?'Сохранить':'Добавить'}</button></div>
       <div class="form-error" id="access-error" role="alert"></div>
     </form>
-    <p class="form-note">${p.type!=='subscription'?'В этом профиле проверки используются для диагностики.':draft.mode==='preferred'?'Предпочитаем серверы, где доступен этот сервис.':draft.mode==='diagnostic'?'Результат не влияет на выбор сервера.':'При подтверждённом сбое ищем подходящую замену.'} ${!context?'Для запуска подключи профиль.':''}</p>
+    <p class="form-note">${p.type!=='subscription'?'В этом профиле проверки используются для диагностики.':draft.mode==='preferred'?'Предпочитаем серверы, где доступен этот сервис.':draft.mode==='diagnostic'?'Результат не влияет на выбор сервера.':'Нужен результат «Доступен». При повторном сбое исключаем сервер на 15 минут.'} ${!context?'Для запуска подключи профиль.':''}</p>
     ${rows}
     ${hosts.length&&!preview?`<button class="button" data-action="preview-service-routes" data-profile="${esc(p.id)}">Добавить недостающие маршруты · ${hosts.length}</button>`:''}
     ${preview?`<div class="service-preview"><strong>Направить через профиль</strong>
@@ -1925,10 +1927,11 @@ function ruleHelp(){
   modal.innerHTML=`${modalHeader('Как работают правила','')}
     <div class="modal-body rule-help">
       <div class="help-item">Домен и поддомены <code>domain_suffix:example.com</code></div>
+      <div class="help-item">Для всего трафика добавь <code>0.0.0.0/0</code> и <code>::/0</code> в «Через профиль». Исключения задай в «Игнор».</div>
       <div class="help-item">Точный домен <code>domain:example.com</code></div>
       <div class="help-item">IP или подсеть <code>10.0.0.0/8</code></div>
       <h3 class="caption">Порядок проверки</h3>${ruleOrder()}
-      <p>Явная блокировка останавливает обработку. При «Игноре», отсутствии совпадений или доступных серверов проверка переходит к следующему профилю.</p>
+      <p>Явная блокировка останавливает обработку. При «Игноре» или отсутствии совпадения проверяется следующий профиль. Если выбранный туннель подключается или дал сбой, его трафик блокируется.</p>
       <p>«Общий» проверяет только блокировки. Остальной трафик идёт напрямую. Если имя неизвестно из DNS или SNI, добавь IP или подсеть.</p>
     </div><div class="modal-foot"><button class="button primary" data-action="close-modal">Понятно</button></div>`;
   openModal();
@@ -1946,6 +1949,20 @@ function routeHeader(draft){
       <button class="button" data-action="cancel-routing">Отмена</button>
       <button class="button primary" data-action="save-routing-profile">${icon('check')}${savingRouting?'Сохраняем…':'Сохранить'}</button></div>
   </header>`;
+}
+const defaultRoutes=['0.0.0.0/0','::/0'];
+function defaultRouteValue(line) {
+  return line.trim().replace(/^ip_cidr:/,'');
+}
+function hasDefaultRoutes(value) {
+  const rules=new Set(value.split('\n').map(defaultRouteValue));
+  return defaultRoutes.every(route=>rules.has(route));
+}
+function toggleDefaultRoutes(value,enabled) {
+  const lines=value.split('\n');
+  if(!enabled)return lines.filter(line=>!defaultRoutes.includes(defaultRouteValue(line))).join('\n');
+  const existing=new Set(lines.map(defaultRouteValue));
+  return [value,...defaultRoutes.filter(route=>!existing.has(route))].filter(Boolean).join('\n');
 }
 function routingRules(p,draft=routeDraft(p)) {
   const standalone=!p,general=p?.type==='direct',tab=general?'block':draft.tab;
@@ -1979,6 +1996,7 @@ ${esc(draft.values[tab])}</textarea>
         <h3 class="caption">Действие</h3>
         <div class="rule-actions" role="tablist" aria-orientation="vertical" aria-label="Действие правила">
         ${choices.map(([key,i,title])=>`<button type="button" role="tab" aria-selected="${tab===key}" data-render-key="category-${key}" data-action="route-tab" ${target} data-tab="${key}">${icon(i)}${title}<small>${parseRules(draft.values[key]).length+draft.geo[key].length}</small></button>`).join('')}</div>
+        ${tab==='proxy'?`<label class="geo-choice"><input type="checkbox" data-all-routes ${hasDefaultRoutes(draft.values.proxy)?'checked':''}><span><strong>Весь трафик</strong><small>Кроме правил «Игнор» и блокировок</small></span></label>`:''}
         <div class="geo-top"><h3>GeoSite / GeoIP</h3><a class="text-link" href="#geodata" data-action="open-catalog" ${target} aria-label="Открыть каталог"><span>Каталог</span> ${icon('external')}</a></div>
         <div class="geo-choices">${state.geoCatalog.map(g=>`<label class="geo-choice"><input type="checkbox" id="geo-choice-${esc(standalone?draft.id:p.id)}-${tab}-${esc(g.id)}" data-geo-choice="${esc(g.id)}" ${target} data-tab="${tab}"${selected.has(g.id)?' checked':''}><span><strong>${esc(g.name)}</strong><code>${esc(g.kind)}:${esc(g.code)}</code></span></label>`).join('')||'<p class="muted">Добавь набор в каталоге.</p>'}</div>
         <button class="text-link inspector-foot" data-action="rule-help">Справка ${icon('external')}</button>
@@ -3152,6 +3170,8 @@ document.addEventListener('input',event=>{
     const draft=editorDraft(input),tab=input.dataset.tab;
     if(draft){
       draft.values[tab]=input.value;
+      const all=input.closest('.route-editor').querySelector('[data-all-routes]');
+      if(all)all.checked=hasDefaultRoutes(input.value);
       paintEditor(input);
       input.closest('.route-editor').querySelector('[aria-selected=true] small').textContent=parseRules(input.value).length+draft.geo[tab].length;
     }
@@ -3162,6 +3182,12 @@ document.addEventListener('input',event=>{
   if(input.closest('#geo-form'))geoFormDraft=Object.fromEntries(new FormData(input.closest('#geo-form')));
 });
 document.addEventListener('change',event=>{
+  if(event.target.matches('[data-all-routes]')){
+    const input=event.target.closest('.route-editor').querySelector('#route-input');
+    input.value=toggleDefaultRoutes(input.value,event.target.checked);
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    return;
+  }
   if(editProtocolPolicy(event.target))return;
   const {serviceChoice,serviceMode}=event.target.dataset;
   if(serviceChoice||serviceMode){
@@ -3273,7 +3299,7 @@ function menuRow(p) {
   const r=getRuntime(p),direct=p.type==='direct',on=direct?enforcementActive:r.status==='on';
   const pending=direct?isBusy('start-routing',p.id):connectionPending(p)||r.status==='connecting';
   const stopping=isBusy(direct?'stop-routing':'disconnect',p.id);
-  const waiting=!direct&&!on&&!pending&&r.requested===true&&r.status!=='auth_required';
+  const waiting=direct?waitingForNetwork:!on&&!pending&&r.requested===true&&r.status!=='auth_required';
   const status=stopping?'stopping':pending?'connecting':on?'on':waiting?'waiting':
     r.status==='auth_required'?'auth':r.status==='error'?'error':'off';
   const sample=profileLatencyState(p,r,{online:daemonOnline,ready:daemonReady,supported:readiness.profileLatency===true});
@@ -3283,7 +3309,7 @@ function menuRow(p) {
   const archived=on&&p.type==='subscription'&&!current&&p.archive?.find(s=>s.id===r.selectedServerId);
   const config=current||(!on&&p.configs.length===1?p.configs[0]:null);
   const node=archived||current?.servers?.find(s=>s.id===r.selectedServerId);
-  const detail=direct?(on?'Правила активны':'Маршрутизация выключена'):
+  const detail=direct?(on?'Правила активны':waitingForNetwork?'Ожидаем сеть':'Маршрутизация выключена'):
     on&&isOwn(p)?menuLabel(p.custom?.host||'Прямой выход'):on?[menuLabel(current?.name),menuLabel(node?.name)].filter(Boolean).join(' · ')||'Подключён':
     pending?selectionLabel(r)||'Подключение…':stopping?'Отключение…':waiting?recoveryStatus(r)||'Повтор подключения':
     status==='auth'?'Нужен код или пароль':status==='error'?'Ошибка подключения':'Отключён';
@@ -3328,7 +3354,7 @@ window.hvpnMenu=async function(action,id,configId){
       if(!ok)issues.push(menuLabel(p.name));
     }
     const direct=state.profiles.find(p=>p.autoConnect&&p.type==='direct');
-    if(direct&&enforcementActive!==start&&!state.profiles.some(p=>p.type!=='direct'&&running(p))){
+    if(direct&&(enforcementActive||waitingForNetwork)!==start&&!state.profiles.some(p=>p.type!=='direct'&&running(p))){
       if(!await command(start?'start-routing':'stop-routing',direct.id))issues.push(menuLabel(direct.name));
     }
     return menuSnapshot(issues.length?'Проверь профили · '+issues.join(', '):'');
@@ -3390,9 +3416,9 @@ document.addEventListener('submit',async event=>{
   routeAnswer=`${host} · Проверяем…`;
   render();
   try{
-    const {route}=await api('/api/hvpn/route',{host});
+    const {route,https}=await api('/api/hvpn/route',{host,testHTTPS:true});
     if(request!==routeRequest)return;
-    routeAnswer=`${host} → ${route}`;
+    routeAnswer=`${host} → ${route}${https?" · "+https:""}`;
   }catch(error){
     if(request!==routeRequest)return;
     routeAnswer=error.message;

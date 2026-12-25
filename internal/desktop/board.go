@@ -74,6 +74,7 @@ type publication struct {
 	prefs       preferences
 }
 type commandData struct {
+	TestHTTPS                                                              bool
 	Name, URL, Fingerprint                                                 string
 	Create                                                                 bool
 	refreshIDs                                                             map[string]bool
@@ -97,6 +98,8 @@ type board struct {
 	wanted, waitAuth        map[string]bool
 	retry, measured         map[string]time.Time
 	retryDelay              map[string]time.Duration
+	probeAfter              time.Time
+	probeDelay              time.Duration
 	restored                map[string]uint64
 	last                    map[string]core.Status
 	traffic, reports        map[string]object
@@ -318,7 +321,16 @@ func (b *board) handle(r request) snapshot {
 		if s.Notice != "" {
 			return failure(s.Notice)
 		}
-		return panelReply(200, object{"route": s.Route})
+		result := object{"route": s.Route}
+		if d.TestHTTPS && s.TUN != "" {
+			k, _ := b.status(s.path.ProfileID)
+			if k != nil {
+				b.mu.Unlock()
+				result["https"] = sitecheck.HTTPS(b.ctx, k, strings.TrimSpace(d.Host), s.path)
+				b.mu.Lock()
+			}
+		}
+		return panelReply(200, result)
 	case "action":
 		if !b.a.service {
 			if !r.Local || (d.Action != "refresh-config" && d.Action != "save-source" && d.Action != "refresh-source") {
@@ -395,7 +407,7 @@ func (b *board) envelope(op object, includeState bool) snapshot {
 		"openvpn": s.Service, "xray": s.Service}
 	profiles := object{}
 	for _, p := range b.pub.prefs.Profiles {
-		requested := !paused && b.wanted[p.ID]
+		requested := b.wanted[p.ID]
 		row := object{"status": "off", "requested": requested}
 		profiles[p.ID] = row
 		if catalogue != nil && (p.Type == "ssh" || p.Type == "wireguard") {
@@ -502,7 +514,7 @@ func (b *board) envelope(op object, includeState bool) snapshot {
 		geo["pending"] = false
 		geo["activeVersion"] = geo["version"]
 	}
-	runtime := object{"profiles": profiles, "ipMode": ip, "geodata": geo, "enforcementActive": active,
+	runtime := object{"profiles": profiles, "ipMode": ip, "geodata": geo, "enforcementActive": active, "waitingForNetwork": paused && len(b.wanted) != 0,
 		"serverProbes": expiring(b.probes), "accessResults": expiring(b.access), "serviceCatalog": sitecheck.Current()}
 	var state json.RawMessage
 	if includeState {

@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ValidationTest {
+    @Test fun allTrafficPreservesExceptions() {
+        val r=Rules("test","Test",0,mapOf(Action.VIA to listOf("domain:example.org","ip_cidr:0.0.0.0/0"),
+            Action.IGNORE to listOf("geoip:ru"),Action.BLOCK to listOf("domain:blocked.org")))
+        val full=r.withAllTraffic(true)
+        assertTrue(full.allTraffic)
+        assertEquals(3,full[Action.VIA].size)
+        assertEquals(full,full.withAllTraffic(true))
+        assertEquals(r.replace(Action.VIA,listOf("domain:example.org")),full.withAllTraffic(false))
+        assertTrue(full[Action.VIA].contains(syntax("ip_cidr","::/0")!!))
+    }
     @Test fun addressParsing() {
         assertEquals("chatgpt.com",destination(" https://CHATGPT.com:443/path?q=abc "))
         assertEquals("192.0.2.1",destination("192.0.2.1:443"))

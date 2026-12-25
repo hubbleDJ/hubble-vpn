@@ -81,8 +81,8 @@ func TestChecksNoRedirect(t *testing.T) {
 	defer target.Close()
 	origin := httptest.NewServer(http.RedirectHandler(target.URL, http.StatusFound))
 	defer origin.Close()
-	if !available(t.Context(), []string{origin.URL}, &net.Dialer{}) {
-		t.Fatal("redirect is a response")
+	if available(t.Context(), []string{origin.URL}, &net.Dialer{}) {
+		t.Fatal("unverified redirect accepted for a required site")
 	}
 	for _, bad := range []string{"file:///invalid", "http://example.org/?test", "https://name@example.org", "https://example.org/#"} {
 		if validChecks([]string{bad}) {

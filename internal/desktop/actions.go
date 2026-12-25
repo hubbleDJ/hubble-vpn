@@ -76,10 +76,17 @@ func (b *board) submit(d commandData, background bool) (object, string) {
 			clear(b.retry)
 			clear(b.retryDelay)
 			clear(b.waitAuth)
+			b.resetNetworkRetry()
 		} else {
 			delete(b.wanted, id)
 			delete(b.waitAuth, id)
 			b.clearRetry(id)
+			if len(b.wanted) == 0 {
+				b.resetNetworkRetry()
+				b.a.mu.Lock()
+				b.a.rollback = nil
+				b.a.mu.Unlock()
+			}
 		}
 	case "start-routing":
 		b.wanted[core.General] = true
@@ -190,9 +197,27 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 	var review accessReview
 	var push openvpn.Push
 	revision := b.pub.Revision
-	s := b.a.handle(request{restore: d.restore || p.Type == "openvpn", verify: review.evaluate(p, false),
+	var hold []string
+	if opening || action == "tun-on" {
+		for pid := range b.wanted {
+			if pid != core.General {
+				hold = append(hold, pid)
+			}
+		}
+		// A profile waiting for a new login still owns its destinations.
+		for pid := range b.waitAuth {
+			hold = append(hold, pid)
+		}
+	}
+	s := b.a.handle(request{holdRoutes: hold, restore: d.restore || p.Type == "openvpn", verify: review.evaluate(p, false),
 		push: &push, background: background, Version: apiVersion, Action: action, Profile: id, Login: d.Username, Pass: d.Secret, finished: finish})
 	if s.Notice != "" {
+		b.a.mu.Lock()
+		waiting := b.a.rollback != nil
+		b.a.mu.Unlock()
+		if waiting && (opening || action == "tun-on") {
+			return nil, s.Notice
+		}
 		if action == "tun-on" {
 			delete(b.wanted, core.General)
 		}
@@ -202,6 +227,12 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 		}
 		b.scheduleRetry(p, 20*time.Second)
 		return nil, s.Notice
+	}
+	if (opening || action == "tun-on") && s.TUN != "" {
+		// The shared capture stays requested until Stop, even if a single
+		// profile started it or its next connection will need an OTP.
+		b.wanted[core.General] = true
+		b.resetNetworkRetry()
 	}
 	if (opening || action == "tun-on") && s.TUN != "" && !b.activated() {
 		if savePrivate(b.dir, "activated.json", true) != nil {
@@ -239,13 +270,13 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 		}
 		b.clearRetry(id)
 		b.remember(id, action)
-		_, st := b.status(id)
+		live, st := b.status(id)
 		if st.SessionID != 0 && ctx.Err() == nil {
 			if p.Type == "subscription" && st.FirstReady {
 				b.restored[id] = st.SessionID
 				delete(b.measured, id)
 			}
-			b.publishAccess(id, review.results[st.NodeID])
+			b.publishAccess(id, review.selected(live, st))
 		}
 		result := object{"profileStatus": "on", "routingActive": true, "archived": st.Archive}
 		if p.Type == "openvpn" {

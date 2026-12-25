@@ -37,11 +37,15 @@ class Backend(private val app: Application) : Client {
         get()=snapshots.value
         set(value){snapshots.value=value}
     private var process:Engine?=null
+    private val networkEvents=kotlinx.coroutines.channels.Channel<Pair<Engine,NetworkEvent>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var schedule:Job?=null
     private var autoStartedTunnel=false
     internal val autoSync=CatalogSync(app,this,scope)
     init {
         autoSync.start()
+        scope.launch {
+            for((engine,event) in networkEvents)updateNetwork(engine,event)
+        }
         scope.launch {
             combine(snapshots,currentCommand) { data,command -> data.widgetModel(command) }
                 .distinctUntilChanged().collect { model ->
@@ -126,7 +130,10 @@ class Backend(private val app: Application) : Client {
         process?.takeIf { it.alive }?.let {return it}
         shutdown()
         if(applyCurrent)vault.geo(state)
-        val worker=Engine(app,vault.geoDir,{selectionProgress.value=it}){changed -> scope.launch { updateNetwork(changed) }}
+        lateinit var worker:Engine
+        worker=Engine(app,vault.geoDir,{selectionProgress.value=it}){ event ->
+            networkEvents.trySend(worker to event)
+        }
         if(applyCurrent) try {
             worker.call("apply",JSONObject().put("config",vault.encode(state,secrets,includeStored=false))).checkError()
         } catch(e:Exception) {worker.close();throw e}
@@ -136,16 +143,13 @@ class Backend(private val app: Application) : Client {
     private fun JSONObject.checkError() {
         optString("Error").takeIf {it.isNotBlank()}?.let{throw Problem(it)}
     }
-    private suspend fun updateNetwork(changed:Boolean)=operation {
-        val worker=process
-        if(worker!=null && worker.alive && worker.service!=null){
-            publish(worker.call("status"))
-            if(changed) {
-                // WireGuard owns a connected UDP socket on the previous uplink.
-                for(p in state.active.filter { profile->profile.sources.any { s->s.servers.any { it.protocol=="WireGuard" } } }) {
-                    val reply=worker.call("reconnect",JSONObject().put("profile",p.id))
-                    publish(reply)
-                }
+    private suspend fun updateNetwork(worker:Engine,event:NetworkEvent)=operation {
+        if(process!==worker || !worker.alive || worker.service?.isCurrent()!=true)return@operation Reply(state)
+        publish(worker.call(event.command))
+        if(event==NetworkEvent.RESTORED && state.running) {
+            for(p in state.vpn.filter { it.resumeOnNetwork() }) {
+                if(process!==worker || !worker.alive || worker.service?.isCurrent()!=true)break
+                execute(Request(Command.RECONNECT,p.id))
             }
         }
         Reply(state)
@@ -943,6 +947,7 @@ class Backend(private val app: Application) : Client {
                         "direct"->"Напрямую · Общий"
                         else->throw IOException()
                     }
+                    reply.optString("HTTPS").takeIf { it.isNotBlank() }?.let { result="$result · $it" }
                     if(!state.running) result="Маршрутизация выключена · $result (без подключённых профилей)"
                 }
             }

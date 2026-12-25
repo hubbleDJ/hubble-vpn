@@ -26,7 +26,7 @@ func TestCheckDetailsAndReviewIsolation(t *testing.T) {
 	defer server.Close()
 	sites := []string{server.URL + "/private", server.URL + "/down"}
 	ms, details := inspectSites(t.Context(), sites, &net.Dialer{})
-	if ms[0] < 0 || ms[1] != -1 || details[1].Status != 503 || details[0].Reason != "" || strings.Contains(compact(details), "/private") {
+	if ms[0] != -1 || ms[1] != -1 || details[1].Status != 503 || details[0].State != "partial" || strings.Contains(compact(details), "/private") {
 		t.Fatal("incorrect access report")
 	}
 	m := &monitor{}
@@ -38,7 +38,7 @@ func TestCheckDetailsAndReviewIsolation(t *testing.T) {
 	check.Rejected(node, core.ErrAccess)
 	var out response
 	m.collect(&out)
-	if len(out.Observations) != 1 || out.Observations[0].Site.Status != 503 {
+	if len(out.Observations) != 1 || out.Observations[0].Site.Status != 401 {
 		t.Fatal("rejection missing")
 	}
 	m.collect(&out)

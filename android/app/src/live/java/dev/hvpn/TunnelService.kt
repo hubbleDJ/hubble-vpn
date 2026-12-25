@@ -33,16 +33,23 @@ class TunnelService : VpnService() {
 
     @Volatile private var owner: Engine? = null
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
-    @Volatile private var previous: Network? = null
+    private lateinit var changes:NetworkChanges<Network>
+    private fun signal(event:NetworkEvent?) {
+        if(event!=null)owner?.refreshNetwork?.invoke(event)
+    }
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onLost(network: Network) {
-            if (previous == network) previous = null
+        override fun onAvailable(network: Network) {
+            // Link properties can arrive later and will refresh DNS separately.
+            val event=changes.properties(network)
+            if(event==NetworkEvent.RESTORED)signal(event)
         }
+        override fun onLost(network: Network) = signal(changes.lost(network))
         override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
-            if (network != connectivity.activeNetwork) return
-            val switched = previous != network
-            previous = network
-            owner?.refreshNetwork?.invoke(switched)
+            if(network==connectivity.activeNetwork) signal(changes.properties(network))
+        }
+        override fun onCapabilitiesChanged(network:Network, caps:android.net.NetworkCapabilities) {
+            if(network==connectivity.activeNetwork) signal(changes.validation(network,
+                caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)))
         }
     }
 
@@ -50,7 +57,7 @@ class TunnelService : VpnService() {
         super.onCreate()
         val channel = NotificationChannel("routing","Маршрутизация",NotificationManager.IMPORTANCE_LOW)
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        previous = connectivity.activeNetwork
+        changes = NetworkChanges(connectivity.activeNetwork)
         connectivity.registerDefaultNetworkCallback(callback)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -133,7 +140,7 @@ class TunnelService : VpnService() {
 
 // Requests are serialized by Backend. The descriptor is passed once with
 // SCM_RIGHTS, never by its process-local integer value or a public TCP port.
-class Engine(private val app: Application, geoDir:File, private val onProgress:(String)->Unit, val refreshNetwork: (Boolean) -> Unit) {
+class Engine internal constructor(private val app: Application, geoDir:File, private val onProgress:(String)->Unit, internal val refreshNetwork: (NetworkEvent) -> Unit) {
     // Each previous engine has been stopped under Backend's lifecycle lock.
     // Clean up any temporary certificate snapshots left by an OS process kill.
     private val work = File(app.cacheDir,"vpn").apply {

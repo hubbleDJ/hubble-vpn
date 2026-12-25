@@ -153,3 +153,46 @@ func TestMonitorOutageDuringActiveSession(t *testing.T) {
 		}
 	})
 }
+
+func TestNetworkRestoreChecksActiveAndRetriesOnlyWanted(t *testing.T) {
+	for _, initial := range []string{"connected", "failed", "stopped"} {
+		t.Run(initial, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, c, d, p, transport := recoveryFixture(t)
+				transport.check = "invalid-address" // no real control socket
+				e := &engine{core: c, transport: transport, config: core.Config{Profiles: []core.Profile{p}}}
+				e.input.Settings = settings{DisableIPCheck: true, PingIntervalSeconds: 3600}
+				e.startMonitor()
+				synctest.Wait()
+				e.networkChanged(false)
+				synctest.Wait()
+				before, _ := c.Status(p.ID)
+				if initial == "failed" {
+					c.FailSession(p.ID, before.SessionID)
+				}
+				if initial == "stopped" {
+					if err := c.Disconnect(p.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(3 * time.Minute)
+				synctest.Wait()
+				if d.attempts.Load() != 2 || e.monitor != nil {
+					t.Fatal("attempt while offline")
+				}
+				e.networkChanged(true)
+				defer e.monitor.cancel()
+				synctest.Wait()
+				advanceMonitor()
+				st, _ := c.Status(p.ID)
+				if initial == "stopped" {
+					if st.State != core.Idle || d.attempts.Load() != 2 {
+						t.Fatal("manual stop overridden", st)
+					}
+				} else if st.State != core.Connected || st.NodeID != "backup" {
+					t.Fatal("did not recover on first tick", st)
+				}
+			})
+		})
+	}
+}
