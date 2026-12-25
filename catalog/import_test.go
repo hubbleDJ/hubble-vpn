@@ -63,7 +63,7 @@ func TestReadExisting(t *testing.T) {
 				obj{"id": "two", "servers": []any{obj{"id": "s", "priority": -1}, obj{"id": "disabled", "priority": 3}}},
 				obj{"id": "off", "enabled": false, "servers": []any{obj{"id": "skip"}}}},
 				"archive": []any{obj{"id": "excluded"}, obj{"id": "hidden", "filtered": true}, obj{"id": "skip"}, obj{"id": "backup"}, obj{"id": "unknown"}},
-				"routing": obj{"proxy": []string{"domain_suffix:service.test"}, "ignore": []string{"*.other.test"}}},
+				"routing": obj{"proxy": []string{"domain_suffix:service.test/"}, "ignore": []string{"*.other.test"}}},
 			obj{"id": "general", "type": "direct", "routing": obj{"block": []string{"denied.test"}}},
 		}},
 		"sources": obj{"one": private}, "sourceAliases": obj{"two": "one"},

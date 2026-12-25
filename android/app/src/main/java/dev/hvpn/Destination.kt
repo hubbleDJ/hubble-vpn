@@ -25,14 +25,15 @@ fun destination(raw:String):String? {
 }
 
 fun syntax(kind:String,value:String):String? {
-    val text=value.trim().lowercase().removeSuffix(".")
+    val raw=value.trim().lowercase()
+    val text=if(kind=="domain" || kind=="domain_suffix") raw.removeSuffix("/").removeSuffix(".") else raw
     if(kind=="geoip"||kind=="geosite") {
         return "$kind:$text".takeIf {text.matches(Regex("[a-z0-9][a-z0-9_.:@!-]{0,119}"))}
     }
     if(kind=="ip_cidr") {
         val bits=ipBits(text.substringBefore('/')) ?: return null
         val prefix=text.substringAfter('/',bits.toString()).toIntOrNull() ?: return null
-        if(prefix !in 0..bits) return null
+        if(prefix !in 0..bits || ('/' in text && text.substringAfter('/')!=prefix.toString())) return null
         return "ip_cidr:"+text.substringBefore('/')+"/"+prefix
     }
     return if(kind in listOf("domain","domain_suffix") && domain(text)) "$kind:$text" else null

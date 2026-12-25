@@ -221,7 +221,43 @@ def merge_work_rules(profile, metadata):
     target['proxy'] = rules
 
 
-def validate_routing(value, kind, geo_ids):
+def routing_rule(raw, action, index, strict):
+    text = label(raw, 512)
+    prefix, separator, value = text.partition(':')
+    if prefix in ('domain', 'full', 'domain_suffix') and separator:
+        host = value
+    else:
+        host = text[2:] if text.startswith('*.') else text
+    if text.endswith('/') and '/' not in host[:-1] and ':' not in host and re.search('[a-zA-Z_]', host):
+        text, host = text[:-1], host[:-1]
+    if not strict:
+        return text
+    group = {'proxy': 'Через профиль', 'ignore': 'Игнор', 'block': 'Блокировать'}[action]
+    error = HvpnError(f'«{group}», строка {index}. Проверь домен, IP, подсеть или код геонабора.')
+    if prefix in ('geoip', 'geosite') and separator:
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:@!-]{0,119}', value):
+            raise error
+        return text
+    address = value if prefix == 'ip_cidr' and separator else text
+    ip, slash, mask = address.partition('/')
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        name = host.removesuffix('.')
+        if len(name) > 253 or re.fullmatch(r'[0-9.]+', name) or not all(
+                re.fullmatch(r'(?!-)[a-zA-Z0-9_-]{1,63}(?<!-)', part) for part in name.split('.')):
+            raise error from None
+        return text
+    if '%' in ip or getattr(addr, 'ipv4_mapped', None) is not None:
+        raise error
+    if slash and (not re.fullmatch(r'0|[1-9][0-9]{0,2}', mask) or int(mask) > addr.max_prefixlen):
+        raise error
+    if prefix == 'ip_cidr' and not slash:
+        return f'{text}/{addr.max_prefixlen}'
+    return text
+
+
+def validate_routing(value, kind, geo_ids, strict=True):
     result = {'geo': {}}
     routing = mapping(value)
     geo = mapping(routing.get('geo', {}))
@@ -229,7 +265,7 @@ def validate_routing(value, kind, geo_ids):
         rules = routing.get(action, [])
         if not isinstance(rules, list) or len(rules) > 500:
             raise HvpnError('В списке может быть до 500 правил')
-        result[action] = list(dict.fromkeys(label(x, 512) for x in rules)) if kind != 'direct' or action == 'block' else []
+        result[action] = list(dict.fromkeys(routing_rule(x, action, i, strict) for i, x in enumerate(rules, 1))) if kind != 'direct' or action == 'block' else []
         selected = geo.get(action, [])
         if not isinstance(selected, list) or len(selected) > 200 or any(not isinstance(x, str) or x not in geo_ids for x in selected):
             raise HvpnError('В правилах выбран неизвестный геонабор')
@@ -269,7 +305,7 @@ def custom_endpoint(value, kind):
     return out
 
 
-def validate_state(raw):
+def validate_state(raw, *, strict=True):
     if not isinstance(raw, dict) or raw.get('version') != 2 or not isinstance(raw.get('profiles'), list) or len(raw['profiles']) > 40:
         raise HvpnError('Некорректное состояние профилей')
     result = default_state()
@@ -322,13 +358,13 @@ def validate_state(raw):
             profile['custom'] = custom_endpoint(p.get('custom'), kind)
         if p.get('customSourceId') and kind in library.CUSTOM:
             profile['customSourceId'] = ident(p['customSourceId'])
-        profile['routing'] = validate_routing(p.get('routing', {}), kind, geo_ids)
+        profile['routing'] = validate_routing(p.get('routing', {}), kind, geo_ids, strict)
         source = p.get('routingProfileId', '')
         if source != '':
             if not ident(source).startswith('route-') or 'customRouting' not in p:
                 raise HvpnError('Проверь выбранный профиль маршрутизации')
             profile['routingProfileId'] = source
-            profile['customRouting'] = validate_routing(p['customRouting'], kind, geo_ids)
+            profile['customRouting'] = validate_routing(p['customRouting'], kind, geo_ids, strict)
         configurations = sequence(p.get('configs', []), 100)
         for c in configurations if kind in ('subscription', 'openvpn') else []:
             c = mapping(c)
@@ -812,7 +848,7 @@ class HvpnStore:
             try:
                 saved = mapping(json.loads(_read_regular(path if path.exists() else legacy, MAX_STORE_BYTES)))
                 private = saved if path.exists() else mapping(json.loads(_read_regular(self.directory / 'private.json', 64 * 1024 * 1024)))
-                self.state = validate_state(saved['state']); self.revision = number(saved['revision'], 0, 2**63 - 1)
+                self.state = validate_state(saved['state'], strict=False); self.revision = number(saved['revision'], 0, 2**63 - 1)
                 self.sources = mapping(private['sources']); self.nodes = mapping(private['nodes']); self.imports = mapping(private['imports'])
                 self.customKeys = mapping(private.get('customKeys', {}))
                 self.library = mapping(private.get('library', {}))

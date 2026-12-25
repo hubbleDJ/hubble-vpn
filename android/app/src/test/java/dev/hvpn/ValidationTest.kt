@@ -13,6 +13,10 @@ class ValidationTest {
         assertNull(destination("https://user@example.com"))
     }
     @Test fun routingSyntax() {
+        assertEquals("domain_suffix:youtube.com",syntax("domain_suffix","youtube.com/"))
+        assertNull(syntax("domain","youtube.com/path"))
+        assertNull(syntax("ip_cidr","10.0.0.1/+1"))
+        assertNull(syntax("ip_cidr","10.0.0.1/24."))
         assertEquals("domain_suffix:chatgpt.com",syntax("domain_suffix","ChatGPT.com."))
         assertEquals("ip_cidr:2001:db8::/32",syntax("ip_cidr","2001:db8::/32"))
         assertEquals("ip_cidr:192.0.2.1/32",syntax("ip_cidr","192.0.2.1"))

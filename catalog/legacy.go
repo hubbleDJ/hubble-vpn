@@ -358,6 +358,10 @@ func (c *Catalog) rules(p *core.Profile, op oldProfile, state oldState) error {
 			} else {
 				r.Value = strings.TrimPrefix(raw, "*.")
 			}
+			// Older editors saved domain rules pasted with a root slash.
+			if r.Match == core.Domain || r.Match == core.DomainSuffix {
+				r.Value = strings.TrimSuffix(r.Value, "/")
+			}
 			p.Rules = append(p.Rules, r)
 		}
 		for _, id := range op.Routing.Geo[group.key] {

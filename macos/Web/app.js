@@ -2498,11 +2498,47 @@ function askCredentials(p,reconnect=false) {
   openModal();
 }
 function parseRules(value) {return [...new Set(value.split('\n').map(v=>v.trim()).filter(Boolean))];}
+function normalizeRoutingRule(raw) {
+  if(raw.length>512)return null;
+  if(/^(geoip|geosite):/.test(raw))
+    return /^(geoip|geosite):[a-zA-Z0-9][a-zA-Z0-9_.:@!-]{0,119}$/.test(raw)?raw:null;
+  const address=raw.replace(/^ip_cidr:/,'');
+  const [ip,mask,...extra]=address.split('/');
+  let bits=0;
+  if(ip.includes(':')&&/^[a-fA-F0-9:.]+$/.test(ip)){
+    try {
+      const host=new URL('http://['+ip+']/').hostname;
+      if(host.startsWith('[::ffff:'))return null;
+      bits=128;
+    } catch {return null;}
+  } else if(ip.split('.').length===4&&ip.split('.').every(x=>/^(0|[1-9]\d{0,2})$/.test(x)&&Number(x)<=255))bits=32;
+  if(bits){
+    if(extra.length||mask!==undefined&&(!/^(0|[1-9]\d{0,2})$/.test(mask)||Number(mask)>bits))return null;
+    return mask===undefined&&raw.startsWith('ip_cidr:')?raw+'/'+bits:raw;
+  }
+  const rule=raw.replace(/\/$/,'');
+  const host=rule.replace(/^(domain:|domain_suffix:|full:|\*\.)/,'').replace(/\.$/,'');
+  if(host.length>253||/^[0-9.]+$/.test(host)||!host.split('.').every(
+    part=>/^(?!-)[a-zA-Z0-9_-]{1,63}$/.test(part)&&!part.endsWith('-')))return null;
+  return rule;
+}
 function collectRules(draft,general=false) {
   const routing={geo:{}};
-  for(const [key] of ruleGroups) {
+  for(const [key,,title] of ruleGroups) {
     const keep=!general||key==='block';
-    const rules=keep?parseRules(draft.values[key]):[];
+    const unique=new Set();
+    if(keep)for(const [index,line] of draft.values[key].split('\n').entries()){
+      if(!line.trim())continue;
+      const rule=normalizeRoutingRule(line.trim());
+      if(!rule){
+        draft.tab=key;
+        render();
+        toast('«'+title+'», строка '+(index+1)+'. Проверь домен без пути и порта, IP, маску или код геонабора.',true);
+        return null;
+      }
+      unique.add(rule);
+    }
+    const rules=[...unique];
     if(rules.length>500||rules.some(r=>r.length>512)){
       toast('До 500 правил на вкладку, каждое — до 512 символов.',true);
       return null;
