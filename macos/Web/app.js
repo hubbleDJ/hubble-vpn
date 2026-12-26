@@ -1709,7 +1709,7 @@ function accessResult(p,item) {
 }
 function accessFlag(result) {
   const status=result?.status||'unknown';
-  const labels={unknown:'Не проверено',checking:'Проверяем',available:'Доступен',partial:'Частично',error:'Недоступен',stale:'Проверка устарела'};
+  const labels={unknown:'Не проверено',checking:'Проверяем',available:'Доступен',partial:'Частично',unverified:'Не удалось проверить видео',error:'Недоступен',stale:'Проверка устарела'};
   return `<span class="access-state ${status}" role="status">${icon(status==='available'?'checkCircle':status==='checking'?'refresh':'info',status==='checking'?'spin':'')}${labels[status]}</span>`;
 }
 const policyLabels={required:'Обязательный',preferred:'Желательный',diagnostic:'Диагностический'};
@@ -1814,7 +1814,7 @@ function accessTab(p){
          <button class="icon-button" ${attrs} data-action="remove-access-site" aria-label="Удалить проверку">${icon('trash')}</button>
        </div>
       </div>
-      ${steps?`<details class="service-detail" id="health-${esc(item.id)}" ${different||['error','partial'].includes(r.status)?'open':''}><summary>Результаты и маршруты</summary>${steps}</details>`:r?.error?`<p class="runtime-error">${esc(r.error)}</p>`:''}
+      ${steps?`<details class="service-detail" id="health-${esc(item.id)}" ${different||['error','partial','unverified'].includes(r.status)?'open':''}><summary>Результаты и маршруты</summary>${steps}</details>`:r?.error?`<p class="runtime-error">${esc(r.error)}</p>`:''}
       ${!['direct','bypass'].includes(p.type)&&target.startsWith('https://')?`<button class="text-link" data-action="browser-diagnostic" ${attrs} ${!context||browserBusy?'disabled':''}>${icon('globe')}${browserBusy===key?'Открываем в изолированном браузере…':'Проверить в браузере'}</button>` : ''}
       ${browserChecks.has(key)?`<p class="form-note">${esc(browserChecks.get(key))}</p>`:''}
     </article>`;

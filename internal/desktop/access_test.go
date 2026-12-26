@@ -12,6 +12,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"hvpn/core"
+	"hvpn/internal/sitecheck"
 )
 
 func TestSiteDiagnosticsAreSafe(t *testing.T) {
@@ -51,5 +54,27 @@ func TestSiteHTTPFailure(t *testing.T) {
 	})
 	if result.ok || result.reason != "HTTP 503" {
 		t.Fatal(result)
+	}
+}
+
+func TestUnverifiedPlaybackDoesNotTriggerFailover(t *testing.T) {
+	b, p, _ := selectionBoard(t, 200, false)
+	s := p.AccessChecks[0]
+	r := sitecheck.Report{State: sitecheck.Unverified, Mode: sitecheck.Required, Status: 200, Steps: []sitecheck.Step{{Label: "Видео", State: sitecheck.Unverified, Note: "Нет ссылки"}}}
+	results := []siteResult{sampleFor(s, r, milliseconds())}
+	b.publishAccess(p.ID, results)
+	if v := b.access[p.ID+":"+s.ID]; v["status"] != "unverified" || v["blocking"] != false || len(b.failedSites(p)) > 0 || len(siteErrors(results)) > 0 {
+		t.Fatal(v)
+	}
+}
+
+func TestSelectionTimeoutExplanation(t *testing.T) {
+	st := core.Status{LastError: context.DeadlineExceeded.Error()}
+	if connectionProblem(st) != describe(st.LastError) {
+		t.Fatal("assumed an access failure")
+	}
+	st.AccessRejected = 12
+	if got := connectionProblem(st); !strings.Contains(got, "сайтов") || !strings.Contains(got, "12") {
+		t.Fatal(got)
 	}
 }

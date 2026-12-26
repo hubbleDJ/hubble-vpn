@@ -219,8 +219,10 @@ class Backend(private val app: Application) : Client {
                 if(p.connected && failed) switches+=Event(p.id,LocalDateTime.now().format(DateTimeFormatter.ofPattern("dd.MM HH:mm")),
                     "Потеря соединения","Трафик профиля заблокирован",true)
                 val wait=reply.optJSONObject("RetryInSeconds")?.optInt(p.id,-1) ?: -1
+                val accessRejections=status?.optInt("AccessRejected") ?: 0
                 val stage=when {
-                    retry -> status?.optJSONObject("Progress")?.takeIf { it.optString("Stage").isNotEmpty() }?.let(::progressStage)
+                    retry -> status.optJSONObject("Progress")?.takeIf { it.optString("Stage").isNotEmpty() }?.let(::progressStage)
+                    failed && accessRejections>0 -> "Отказы при проверке сайтов · $accessRejections" + if(wait>0)" · повтор через $wait с" else ""
                     failed && wait>=0 -> if(wait==0) "Поиск сервера…" else "Повтор через $wait с"
                     else -> null
                 }

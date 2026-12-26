@@ -178,5 +178,6 @@ type Status struct {
 	FirstReady       bool `json:",omitempty"`
 	Received, Sent   uint64
 	LastError        string
+	AccessRejected   int               `json:",omitempty"`
 	Progress         SelectionProgress `json:",omitzero"`
 }

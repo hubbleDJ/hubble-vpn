@@ -1172,5 +1172,5 @@ dialog[open]:has(.local-source) { display:flex; flex-direction:column; overflow:
 .service-detail summary { cursor:pointer; color:var(--accent) }
 .service-step { display:grid; grid-template-columns:1fr 1.6fr 1.3fr; gap:.75rem; padding:.65rem 0; font-size:var(--label); overflow-wrap:anywhere; border-bottom:1px solid var(--line) }
 .service-step>span:last-child { text-align:right }
-.access-state.partial,.check-warn,.service-step.partial>span:first-child { color:var(--warn) }
+.access-state.partial,.access-state.unverified,.check-warn,.service-step.partial>span:first-child,.service-step.unverified>span:first-child { color:var(--warn) }
 .service-step.failed>span:first-child { color:var(--error) }

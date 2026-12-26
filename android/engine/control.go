@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hvpn/internal/nearby"
 	"net"
 	"os"
@@ -654,6 +655,11 @@ func (e *engine) run(r request) (out response) {
 			out.Error = "Набор GeoIP или GeoSite недоступен."
 		case context.DeadlineExceeded:
 			out.Error = "Время ожидания истекло."
+			if r.Op == "connect" || r.Op == "reconnect" || r.Op == "attach" {
+				if st, _ := e.core.Status(r.Profile); st.AccessRejected > 0 {
+					out.Error = fmt.Sprintf("Время поиска истекло. Не прошли обязательную проверку сайтов — %d. Подробности в журнале.", st.AccessRejected)
+				}
+			}
 		case core.ErrConfig:
 			out.Error = "Не удалось применить правила или конфигурации. Проверь состав профиля."
 		default:

@@ -266,6 +266,11 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 			if p.Type == "wireguard" && errors.Is(err, core.ErrOpen) {
 				return nil, "WireGuard не подтвердил соединение. Проверь ключи, адрес роутера и входящий порт UDP."
 			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				if _, st := b.status(id); st.State == core.Failed && st.LastError == err.Error() {
+					return nil, connectionProblem(st)
+				}
+			}
 			return nil, describe(err.Error())
 		}
 		b.clearRetry(id)

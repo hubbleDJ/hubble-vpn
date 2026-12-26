@@ -572,7 +572,7 @@ func (b *board) check(ctx context.Context, p profile, cid string, latency bool) 
 		}
 		now := milliseconds()
 		checked++
-		if sample.report.State == sitecheck.Partial {
+		if sample.report.State == sitecheck.Partial || sample.report.State == sitecheck.Unverified {
 			partial++
 		}
 		if ok {

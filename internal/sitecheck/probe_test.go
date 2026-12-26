@@ -327,3 +327,57 @@ func TestOverviewHTTPSRequiresLiveConnectionAndSameRoute(t *testing.T) {
 		t.Fatal("attempt to bypass block or stale route")
 	}
 }
+
+func TestYouTubePlaybackEvidence(t *testing.T) {
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/no-link":
+			fmt.Fprint(w, "<html><title>Watch</title></html>")
+		case "/link":
+			fmt.Fprint(w, `{"url":"https://v.example.googlevideo.com/videoplayback"}`)
+		default:
+			w.WriteHeader(451)
+		}
+	}))
+	defer h.Close()
+	s, _ := Current().Find("youtube")
+	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "v.example.googlevideo.com:443" {
+			return nil, core.ErrBlocked
+		}
+		if addr != h.Listener.Addr().String() {
+			t.Error("unexpected external connection")
+			return nil, core.ErrDestination
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	for _, tc := range []struct{ path, state string }{{"/no-link", Unverified}, {"/link", Failed}, {"/denied", Failed}} {
+		step := extra(t.Context(), dial, s, resource{"Видео", h.URL + tc.path})
+		report := Report{Mode: Required, State: Pass}
+		report.add(Step{Label: "Страница", State: Pass, Status: 200})
+		report.add(step)
+		if report.State != tc.state || report.Summary() == "" || Accepted([]Report{report}) != (tc.state == Unverified) || blocked([]Report{report}) != (tc.state == Failed) {
+			t.Fatal(tc.path, report)
+		}
+		if tc.path == "/link" && step.Note != "Соединение заблокировано" {
+			t.Fatal(step)
+		}
+		if tc.state != Unverified {
+			continue
+		}
+		if Accepted([]Report{report, {Mode: Required, State: Failed}}) {
+			t.Fatal("masked another service failure")
+		}
+		for _, state := range []string{Partial, Failed} {
+			for _, steps := range [][]Step{{step, {State: state}}, {{State: state}, step}} {
+				r := Report{Mode: Required, State: Pass}
+				for _, item := range steps {
+					r.add(item)
+				}
+				if !r.Blocks() || r.State != state {
+					t.Fatal(r)
+				}
+			}
+		}
+	}
+}

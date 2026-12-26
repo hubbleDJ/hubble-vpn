@@ -241,7 +241,12 @@ func (c *selectionPlan) firstReady(parent context.Context, p *profile, a *attemp
 			}
 		}
 		last = r.err
-		denied = denied || r.err == ErrAccess
+		if r.err == ErrAccess {
+			denied = true
+			// Keep the evidence even when the remaining candidates exhaust
+			// the time budget. Do not change timeout/backoff semantics.
+			a.accessRejected++
+		}
 		progress.Checked++
 		progress.Reason = r.err.Error()
 		report("rejected")

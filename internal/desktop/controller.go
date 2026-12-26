@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -172,6 +173,13 @@ func label(name string) string {
 	}
 	return name
 }
+func connectionProblem(state core.Status) string {
+	if state.LastError == context.DeadlineExceeded.Error() && state.AccessRejected > 0 {
+		return fmt.Sprintf("Время поиска истекло. Не прошли обязательную проверку сайтов — %d. Подробности в истории переключений.", state.AccessRejected)
+	}
+	return describe(state.LastError)
+}
+
 func describe(reason string) string {
 	switch reason {
 	case "":
@@ -226,7 +234,7 @@ func (a *controller) status(notice string) snapshot {
 		state, _ := a.kernel.Status(m.ID)
 		m.State = string(state.State)
 		if state.State == core.Failed {
-			m.Problem = describe(state.LastError)
+			m.Problem = connectionProblem(state)
 		}
 		if _, ok := a.pending[m.ID]; ok && (state.State == core.Idle || state.State == core.Failed) {
 			m.State = "connecting"

@@ -261,3 +261,26 @@ func TestCancelledStartupDoesNotRejectSharedNodeInOtherProfile(t *testing.T) {
 		}
 	})
 }
+
+func TestTimeoutPreservesAccessRejections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := profile("x")
+		p.Nodes = []core.Node{{ID: "blocked", Protocol: "test"}, {ID: "slow", Protocol: "test"}}
+		c := create(t, core.Config{Profiles: []core.Profile{p}, ParallelProbes: 2, OpenTimeout: time.Minute, BlockOnFailure: true},
+			fakeDriver{open: func(context.Context, core.Target) (core.Session, error) { return &fakeSession{}, nil }})
+		opts := core.Selection{FirstReady: true, Candidates: core.CandidateChecks{Verify: func(ctx context.Context, n core.Node, _ core.Dialer) bool {
+			if n.ID == "slow" {
+				<-ctx.Done()
+			}
+			return false
+		}}}
+		err := c.Select(t.Context(), p.ID, opts)
+		if st := status(t, c, p.ID); err != context.DeadlineExceeded || st.State != core.Failed || st.AccessRejected != 1 {
+			t.Fatal(err, st)
+		}
+		opts.Candidates.Verify = func(context.Context, core.Node, core.Dialer) bool { return true }
+		if err := c.Select(t.Context(), p.ID, opts); err != nil || status(t, c, p.ID).AccessRejected != 0 {
+			t.Fatal("stale rejection count", err)
+		}
+	})
+}

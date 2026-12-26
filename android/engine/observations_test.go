@@ -13,6 +13,7 @@ import (
 
 	"hvpn/core"
 	"hvpn/internal/packet"
+	"hvpn/internal/sitecheck"
 )
 
 func TestCheckDetailsAndReviewIsolation(t *testing.T) {
@@ -201,5 +202,16 @@ func TestPeriodicMeasurementsRespectCooldownAndArchive(t *testing.T) {
 	m.collect(&out)
 	if len(out.Observations) != 1 || out.Observations[0].Node != "other" || out.Observations[0].Millis != 30 {
 		t.Fatal("missing peer or unexpected archive, active or disabled node", out.Observations)
+	}
+}
+
+func TestPlaybackNotVerifiedIsNotAnOutage(t *testing.T) {
+	r := sitecheck.Report{State: sitecheck.Unverified, Mode: sitecheck.Required, Status: 200, Steps: []sitecheck.Step{{Label: "Видео", State: sitecheck.Unverified, Note: "Нет ссылки"}}}
+	if got := resultFor(r); got.State != "unverified" || got.Reason != "" || got.blocks() || got.Note == "" {
+		t.Fatal(got)
+	}
+	r.State = sitecheck.Failed
+	if !resultFor(r).blocks() {
+		t.Fatal("accepted failed service")
 	}
 }

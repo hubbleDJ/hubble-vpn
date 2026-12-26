@@ -54,7 +54,7 @@ private fun JSONObject.routeText(data:Snapshot):String=when(optString("Route")){
 @Composable private fun SiteReport(r:JSONObject,data:Snapshot,p:Profile) {
     val status=r.optString("State")
     val ok=status=="ok"
-    val text=when(status){"ok"->"Доступен";"partial"->"Частично";"failed"->"Недоступен";else->"Нет данных"}
+    val text=when(status){"ok"->"Доступен";"partial"->"Частично";"unverified"->"Не удалось проверить видео";"failed"->"Недоступен";else->"Нет данных"}
     val different=r.rows("Steps").any {it.optString("Route").isNotEmpty() && (it.optString("Route")=="block" || it.optString("Profile")!=p.id)}
     var expanded by remember(r){mutableStateOf(!ok || different)}
     if(different)T("Маршрут отличается от проверяемого профиля",13,Accent)
@@ -156,7 +156,7 @@ private fun JSONObject.routeText(data:Snapshot):String=when(optString("Route")){
                         Btn(label,mod=Modifier.fillMaxWidth(),primary=mode==item.mode){choose(mode)}
                     }
                     V(8)
-                    T("Обязательный требует результата «Доступен». При повторном сбое исключаем сервер на 15 минут. Желательный влияет на приоритет. Диагностический только показывает результат.",13,Secondary)
+                    T("При повторном сбое обязательной проверки исключаем сервер на 15 минут. Отсутствие ссылки на видеопоток само по себе не мешает подключению. Желательный влияет на приоритет. Диагностический только показывает результат.",13,Secondary)
                 }
                 if(saved && p.connected){
                     results[index]?.let {SiteReport(it,data,p)}

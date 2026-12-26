@@ -21,10 +21,11 @@ import (
 )
 
 const (
-	Pass    = "ok"
-	Partial = "partial"
-	Failed  = "failed"
-	Skipped = "skipped"
+	Pass       = "ok"
+	Partial    = "partial"
+	Unverified = "unverified" // The video page loaded but supplied no usable stream URL.
+	Failed     = "failed"
+	Skipped    = "skipped"
 )
 
 type Step struct {
@@ -58,7 +59,7 @@ func (r Report) Summary() string {
 	return ""
 }
 func (r *Report) add(s Step) {
-	if s.State == Failed || s.State == Partial && r.State == Pass {
+	if s.State == Failed || s.State == Partial && r.State != Failed || s.State == Unverified && r.State == Pass {
 		r.State = s.State
 	}
 	r.Steps = append(r.Steps, s)
@@ -311,9 +312,14 @@ func extra(ctx context.Context, d Dial, s Service, item resource) Step {
 		if steps[0].State != Pass {
 			return steps[0]
 		}
+		// Lack of a public media URL is not a network failure. Only the
+		// successfully fetched player page can produce this softer result.
+		missing.State = Unverified
+		missing.Note = "Страница видео открылась. Нет открытой ссылки для проверки потока."
+		missing.Host = steps[0].Host
+		missing.MS = steps[0].MS
 		match := mediaPattern.FindSubmatch(page.data)
 		if len(match) != 2 || json.Unmarshal(match[1], &item.address) != nil {
-			missing.Note = "Нет открытой ссылки на поток"
 			return missing
 		}
 		u, err := url.Parse(item.address)

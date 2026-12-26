@@ -161,8 +161,8 @@ func (b *board) publishAccess(id string, results []siteResult) {
 			v := object{"status": "error", "url": site.URL, "startedAt": r.at, "checkedAt": now, "validUntil": now + 60000}
 			v["httpStatus"], v["steps"], v["mode"], v["service"] = r.report.Status, r.report.Steps, site.Mode, site.Service
 			v["blocking"] = r.report.Blocks()
-			if r.report.State == sitecheck.Partial {
-				v["status"] = "partial"
+			if r.report.State == sitecheck.Partial || r.report.State == sitecheck.Unverified {
+				v["status"] = r.report.State
 				v["error"] = r.reason
 			} else if r.ok {
 				v["status"], v["latency"] = "available", r.ms

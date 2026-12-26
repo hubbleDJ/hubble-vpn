@@ -31,28 +31,30 @@ type Core struct {
 }
 
 type profile struct {
-	id          string
-	auto        bool
-	nodes       []Node
-	rules       []matcher
-	active      *egress
-	pending     *attempt
-	lastError   string
-	lastSuccess string
-	cursor      recoveryCursor
+	id             string
+	auto           bool
+	nodes          []Node
+	rules          []matcher
+	active         *egress
+	pending        *attempt
+	lastError      string
+	accessRejected int
+	lastSuccess    string
+	cursor         recoveryCursor
 	// Scoped to the profile. Another profile can require different sites.
 	quarantine map[string]time.Time
 	accessLost uint64
 }
 
 type attempt struct {
-	id       uint64
-	cancel   context.CancelFunc
-	checks   CandidateChecks
-	parallel bool
-	fast     bool
-	progress atomic.Pointer[SelectionProgress]
-	report   func(SelectionProgress)
+	id             uint64
+	cancel         context.CancelFunc
+	checks         CandidateChecks
+	parallel       bool
+	accessRejected int
+	fast           bool
+	progress       atomic.Pointer[SelectionProgress]
+	report         func(SelectionProgress)
 }
 
 func New(cfg Config, drivers map[string]Driver, direct Dialer) (*Core, error) {
@@ -389,6 +391,7 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 		// the original connection disappearing during the attempt.
 		if session == 0 && !errors.Is(err, context.Canceled) {
 			p.lastError = err.Error()
+			p.accessRejected = a.accessRejected
 		}
 		c.mu.Unlock()
 		if e != nil {
@@ -404,6 +407,7 @@ func (c *Core) connect(ctx context.Context, id string, opts Selection, session u
 	p.accessLost = 0
 	delete(p.quarantine, e.choice.node.ID)
 	p.lastError = ""
+	p.accessRejected = 0
 	p.lastSuccess = e.choice.node.ID
 	if e.done != nil {
 		c.wg.Add(1)
@@ -540,6 +544,9 @@ func (c *Core) Status(id string) (Status, error) {
 			s.State = Connected
 		case p.lastError != "":
 			s.State = Failed
+			if p.lastError == context.DeadlineExceeded.Error() || p.lastError == ErrAccess.Error() {
+				s.AccessRejected = p.accessRejected
+			}
 		}
 	} else if e != nil {
 		s.State = Connected

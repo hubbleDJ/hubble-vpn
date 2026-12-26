@@ -63,8 +63,7 @@ func Accepted(results []Report) bool {
 	return true
 }
 
-// Recovery needs positive evidence for the particular check that failed.
-// Authentication prompts on unrelated sites remain inconclusive.
+// Recovery requires a working site but not a public playback URL.
 type confirmKey struct{}
 
 func Checks(sites []Spec, full bool, save func(core.Node, []Report), reject func(core.Node, error)) core.CandidateChecks {
@@ -87,7 +86,7 @@ func Checks(sites []Spec, full bool, save func(core.Node, []Report), reject func
 		if failed, ok := ctx.Value(confirmKey{}).([]Spec); ok {
 			for _, bad := range failed {
 				for i, s := range sites {
-					if s == bad && results[i].State != Pass {
+					if s == bad && results[i].State != Pass && results[i].State != Unverified {
 						return false
 					}
 				}
