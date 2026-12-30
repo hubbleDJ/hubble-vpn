@@ -11,7 +11,7 @@ internal fun Snapshot.routingStarts():Map<String,String> = profiles
     .filter { it.canAutoConnect() }
     .associate { it.id to it.lastNode.orEmpty() }
 
-internal fun Profile.canAutoConnect() = autoConnect && !direct && !connected && !retrying && !needsAuth && sources.isNotEmpty() &&
+internal fun Profile.canAutoConnect() = autoConnect && !networkPaused && !direct && !connected && !retrying && !needsAuth && sources.isNotEmpty() &&
     (sources+archive).withIndex().any { (index,source) ->
         source.enabled && source.servers.any { it.enabled && allowed(source,it,index>=sources.size) }
     }

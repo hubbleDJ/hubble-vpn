@@ -125,6 +125,18 @@ class DesktopCatalog(unittest.TestCase):
         self.assertEqual(work["routing"]["proxy"],["custom.invalid","192.0.2.0/24"])
         self.assertEqual(general["routingProfileId"],"route-shared")
 
+    def test_network_conditions(self):
+        data = self.send("state")
+        rule = "away|192.168.10.1|192.168.10.0/24|" + "a" * 64
+        for value in (rule, None, ""):
+            p = data["state"]["profiles"][0]
+            if value is not None:
+                p["networkRule"] = value
+            else:
+                del p["networkRule"]
+            data = self.send("state", dict(state=data["state"], revision=data["revision"]))
+            self.assertEqual(data["state"]["profiles"][0].get("networkRule", ""), rule if value is None else value)
+
     def test_profile_icons(self):
         def save(data):
             return self.send("state", dict(state=data["state"], revision=data["revision"]))

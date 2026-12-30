@@ -9,6 +9,14 @@ class WidgetModelTest {
     private val direct=Profile("general","Общий",0)
     private fun model(row:Profile,request:Request?=null)=Snapshot(listOf(row,direct)).widgetModel(request)
 
+    @Test fun widgetCanStopItsTunnelWhileWaitingForNetworkChange() {
+        val paused=profile.copy(networkPaused=true,networkRule="away|home")
+        val state=Snapshot(listOf(paused,direct),running=true)
+        assertTrue(state.widgetModel(null,startedByAuto=true).autoActive)
+        assertTrue(state.canStopAutoRouting(true))
+        assertFalse(state.widgetModel(null,startedByAuto=false).autoActive)
+    }
+
     @Test fun noProfileServerLinksInRemoteViews() {
         val secretLabel="sample://local"
         val row=model(profile.copy(name=secretLabel,connected=true,server=secretLabel,latency=42)).rows.first()

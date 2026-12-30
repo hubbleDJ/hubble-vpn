@@ -43,6 +43,7 @@ type configuration struct {
 type profile struct {
 	ID, Type, Username string
 	AutoConnect        bool
+	NetworkRule        string
 	Configs            []configuration
 	Archive            []server
 	AccessChecks       []accessSite
@@ -96,6 +97,8 @@ type board struct {
 	log                     journal
 	jobs                    map[string]context.CancelFunc
 	wanted, waitAuth        map[string]bool
+	conditions              map[string]networkDecision
+	probeHome               networkProbe
 	retry, measured         map[string]time.Time
 	retryDelay              map[string]time.Duration
 	probeAfter              time.Time
@@ -108,7 +111,7 @@ type board struct {
 func newBoard(ctx context.Context, a *controller, home, program string) *board {
 	b := &board{exits: make(map[string]*exitStats), a: a, ctx: ctx, id: rand.Text(), dir: filepath.Join(home, ".hvpn-desktop"), program: program,
 		probes: map[string]object{}, access: map[string]object{}, latency: map[string]object{}, jobs: map[string]context.CancelFunc{},
-		wanted: map[string]bool{}, waitAuth: map[string]bool{}, retry: map[string]time.Time{}, retryDelay: map[string]time.Duration{}, measured: map[string]time.Time{},
+		conditions: map[string]networkDecision{}, wanted: map[string]bool{}, waitAuth: map[string]bool{}, retry: map[string]time.Time{}, retryDelay: map[string]time.Duration{}, measured: map[string]time.Time{},
 		restored: map[string]uint64{}, last: map[string]core.Status{}, traffic: map[string]object{}, reports: map[string]object{}, ops: []object{}}
 	if !a.service {
 		b.id = "local"
@@ -250,6 +253,17 @@ func (b *board) handle(r request) snapshot {
 		return failure("Служба запущена. Дождись обновления страницы.")
 	}
 	switch op {
+	case "home-network":
+		if b.probeHome == nil {
+			return failure("Для проверки сети нужна служба Hubble.")
+		}
+		b.mu.Unlock()
+		identity, _ := b.probeHome(b.ctx, nil)
+		b.mu.Lock()
+		if identity == "" {
+			return failure("Не удалось определить домашнюю сеть. Подключись к роутеру по Wi-Fi или Ethernet и проверь доступность HTTPS на нём.")
+		}
+		return panelReply(200, object{"identity": identity})
 	case "preview-source":
 		b.mu.Unlock()
 		pub, msg := b.manage(b.ctx, op, r.Body)
@@ -408,7 +422,7 @@ func (b *board) envelope(op object, includeState bool) snapshot {
 	profiles := object{}
 	for _, p := range b.pub.prefs.Profiles {
 		requested := b.wanted[p.ID]
-		row := object{"status": "off", "requested": requested}
+		row := object{"status": "off", "requested": requested, "networkPaused": b.pausedByNetwork(p.ID) && !requested}
 		profiles[p.ID] = row
 		if catalogue != nil && (p.Type == "ssh" || p.Type == "wireguard") {
 			row["clientPublicKey"] = catalogue.ClientPublicKey(p.ID)

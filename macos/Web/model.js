@@ -372,6 +372,7 @@ export function normalizeState(value) {
       username: type === 'openvpn' ? text(own(candidate, 'username'), 128) : '',
       authMode: own(candidate, 'authMode') === 'otp' ? 'otp' : 'password', example: own(candidate, 'example') === true,
       autoConnect: own(candidate, 'autoConnect') === true,
+      networkRule: text(own(candidate,'networkRule'),128),
     });
   }
   const general = own(value, 'profiles').find(candidate => record(candidate) && own(candidate, 'id') === 'general');

@@ -959,6 +959,15 @@ struct RenderTest {
     print("Verified routing deletion and protection for an assigned set.")
     _ = try await view.evaluateJavaScript("location.hash='#profile/personal/settings'")
     try await check("document.querySelector('[data-action=copy-profile][data-profile=personal]')", "copy action")
+    try await check("document.querySelector('select[name=networkMode]')?.options.length===3", "per-profile network conditions")
+    _ = try await view.evaluateJavaScript("""
+      (()=>{const mode=document.querySelector('select[name=networkMode]');mode.value='away';
+      mode.dispatchEvent(new Event('change',{bubbles:true}));
+      document.getElementById('profile-settings').requestSubmit()})()
+      """)
+    try await check("document.getElementById('settings-error')?.innerText.includes('домашнюю сеть') && document.querySelector('#settings-auto-connect').checked", "enroll before saving")
+    _ = try await view.evaluateJavaScript("document.querySelector('[data-action=remember-home]').scrollIntoView({block:'center'})")
+    try await savePreview("home-network.png")
     _ = try await view.evaluateJavaScript("document.querySelector('[data-action=copy-profile]').click()")
     try await check("document.querySelector('#copy-profile-form input')?.value==='Личный · копия'", "suggested copy name")
     _ = try await view.evaluateJavaScript("document.querySelector('#copy-profile-form').requestSubmit()")

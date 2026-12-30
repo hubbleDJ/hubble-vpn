@@ -1,6 +1,7 @@
 package dev.hvpn
 
 import androidx.compose.foundation.*
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -52,6 +53,8 @@ import androidx.compose.ui.unit.*
     var rename by remember { mutableStateOf(false) }
     var add by remember { mutableStateOf(false) }
     var access by remember {mutableStateOf(false)}
+    var conditions by remember(p.id){mutableStateOf(false)}
+    if(conditions) ConditionsDialog(p){conditions=false}
     var protocols by remember(p.id){mutableStateOf(false)}
     if(protocols) ProtocolDialog(p){protocols=false}
     var archive by remember {mutableStateOf(false)}
@@ -82,9 +85,13 @@ import androidx.compose.ui.unit.*
             Btn("Ниже",R.drawable.i_arrowdown,Modifier.fillMaxWidth(),enabled=vm.data.vpn.indexOf(p)<vm.data.vpn.lastIndex){vm.move(p,1)}
             Btn("Добавить источник",R.drawable.i_plus,Modifier.fillMaxWidth()){settings=false;add=true}
             }
-            if(!vm.client.demo && !p.needsAuth) Row(verticalAlignment=Alignment.CenterVertically) {
+            if(!vm.client.demo && (!p.needsAuth || p.hasCondition)) Row(verticalAlignment=Alignment.CenterVertically) {
                 T("Подключать при запуске",14,mod=Modifier.weight(1f))
                 Toggle(p.autoConnect,"автоподключение"){vm.updateProfile(p.copy(autoConnect=!p.autoConnect))}
+            }
+            if(!vm.client.demo && !p.direct) {
+                Btn("Условия подключения",R.drawable.i_waypoints,Modifier.fillMaxWidth()) {settings=false;conditions=true}
+                if(p.hasCondition) T(if(p.networkRule.startsWith("away|")) "Вне дома" else "Только дома",13,Secondary)
             }
             if(p.needsAuth) Row(verticalAlignment=Alignment.CenterVertically) {
                 T("Одноразовый код",14,mod=Modifier.weight(1f))
@@ -366,3 +373,46 @@ internal fun defaultRoute(p:Profile,demo:Boolean)=when {
     }
 }
 
+
+@Composable private fun ConditionsDialog(p:Profile, dismiss:()->Unit) {
+    val vm=Model.current
+    val scope=rememberCoroutineScope()
+    var identity by remember(p.id) { mutableStateOf(p.networkRule.substringAfter('|',"")) }
+    var mode by remember(p.id) { mutableStateOf(p.networkRule.substringBefore('|')) }
+    var checking by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf(false) }
+    HubbleDialog(onDismissRequest=dismiss,title={T("Условия подключения",19)},text={
+        Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            T(p.name,16,Accent)
+            T("Запомни сеть дома по Wi-Fi или Ethernet. Условия действуют при включённой маршрутизации.",14,Secondary)
+            if(p.needsAuth)T("Для подключения понадобится войти вручную. Отключение по условию работает автоматически.",14,Secondary)
+            if(identity.isNotEmpty()) T("Домашняя сеть · "+identity.split('|').getOrNull(1).orEmpty(),14)
+            Btn(when {
+                checking -> "Проверяем сеть…"
+                identity.isEmpty() -> "Запомнить текущую сеть"
+                else -> "Заменить текущей сетью"
+            },mod=Modifier.fillMaxWidth(),enabled=!checking) {
+                checking=true
+                scope.launch {
+                    val result=vm.client.identifyHome()
+                    checking=false
+                    error=result==null
+                    if(result!=null) {
+                        identity=result
+                        if(mode.isEmpty())mode="away"
+                    }
+                }
+            }
+            if(error)T("Не удалось определить сеть. Проверь подключение к домашнему роутеру и доступность HTTPS на нём.",14,Bad)
+            listOf("" to "В любой сети","away" to "Вне дома","home" to "Только дома").forEach { (value,title) ->
+                Btn(title,mod=Modifier.fillMaxWidth(),primary=mode==value,enabled=!checking && (value.isEmpty() || identity.isNotEmpty())) {mode=value}
+            }
+            if(mode.isNotEmpty() && !p.needsAuth)T(if(mode=="away") "Автоподключение включится. Дома профиль отключится, вне дома подключится."
+                else "Автоподключение включится. Профиль будет подключаться только дома.",14,Secondary)
+        }
+    },confirmButton={Btn("Сохранить",primary=true,enabled=!checking && vm.request==null){
+        val rule=if(mode.isEmpty()) "" else mode+"|"+identity
+        vm.updateProfile(p.copy(networkRule=rule,autoConnect=mode.isNotEmpty() || p.autoConnect,networkPaused=rule==p.networkRule && p.networkPaused))
+        dismiss()
+    }},dismissButton={Btn("Отмена"){dismiss()}})
+}

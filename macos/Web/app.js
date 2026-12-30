@@ -570,6 +570,7 @@ function connectionState(profile) {
   const r=getRuntime(profile);
   if(!daemonOnline||!daemonReady)return '<span class="connection-state"><span class="status-dot"></span>Состояние неизвестно</span>';
   if(profile.type==='direct')return `<span class="connection-state ${enforcementActive?'live':''}"><span class="status-dot"></span>${enforcementActive?'Правила активны':waitingForNetwork?'Ожидаем сеть':'Маршрутизация не запущена'}</span>`;
+  if(r.networkPaused && r.status==='off')return `<span class="connection-state"><span class="status-dot"></span>${profile.networkRule?.startsWith('away|')?'Пауза дома':'Ожидание домашней сети'}</span>`;
   if(selectionLabel(r))return `<span class="connection-state connecting">${icon('refresh','spin')}${esc(selectionLabel(r))}</span>`;
   if(connectionPending(profile))return `<span class="connection-state connecting">${icon('refresh','spin')}${reconnecting.has(profile.id)?'Переподключение…':'Подключение…'}</span>`;
   const recovering=recoveryStatus(r);
@@ -2033,7 +2034,7 @@ function editProtocolPolicy(input){
   return true;
 }
 function settingsDraft(p) {
-  if (!settingsDrafts.has(p.id)) settingsDrafts.set(p.id,{protocolPolicy:p.protocolPolicy||"",name:p.name,icon:p.icon||'',description:p.description,authMode:p.authMode,autoConnect:p.autoConnect===true,username:p.username||'',password:credentials.get(p.id)?.password||''});
+  if (!settingsDrafts.has(p.id)) settingsDrafts.set(p.id,{protocolPolicy:p.protocolPolicy||"",name:p.name,icon:p.icon||'',description:p.description,authMode:p.authMode,networkMode:p.networkRule?.split('|')[0]||'',homeIdentity:p.networkRule?.split('|').slice(1).join('|')||'',autoConnect:p.autoConnect===true,username:p.username||'',password:credentials.get(p.id)?.password||''});
   return settingsDrafts.get(p.id);
 }
 function iconPicker(p, draft) {
@@ -2054,13 +2055,23 @@ function iconPicker(p, draft) {
     <div class="icon-options" role="radiogroup" aria-labelledby="icon-picker-label">${options.join('')}</div>
   </div>`;
 }
+function networkFields(p,d) {
+  const [,subnet]=d.homeIdentity.split('|');
+  return `<div class="settings-divider"></div><h2>Условия подключения</h2>
+    <div class="field-grid"><label class="field"><span>Автоподключение</span>
+      <select name="networkMode">${[['','В любой сети'],['away','Вне дома'],['home','Только дома']].map(([value,label])=>`<option value="${value}"${d.networkMode===value?' selected':''}>${label}</option>`).join('')}</select>
+    </label><div class="field"><span>${subnet?'Домашняя сеть · '+esc(subnet):'Домашняя сеть'}</span>
+      <button type="button" class="button" data-action="remember-home" data-profile="${esc(p.id)}">${subnet?'Заменить текущей сетью':'Запомнить текущую сеть'}</button>
+    </div></div>
+    <p class="auto-connect-help">Запомни сеть дома по Wi-Fi или Ethernet. В режиме «Вне дома» этот профиль отключится дома и подключится при уходе. Для работы условий включи автоподключение.</p>`;
+}
 function autoConnectField(p,d){
   const supported=readiness.autoConnect===true&&!readiness.safeMode;
   return `<div class="settings-divider"></div><label class="auto-connect-setting"><span><strong>Подключаться автоматически</strong><small>${p.type==='direct'?'Включать маршрутизацию и блокировку при запуске Hvpn.':'Подключать этот профиль при открытии приложения и по кнопке «Запустить».'}</small></span><input id="settings-auto-connect" name="autoConnect" type="checkbox" role="switch"${d.autoConnect?' checked':''}${!supported||!daemonOnline?' disabled':''}></label><p class="auto-connect-help">${!supported?'Для настройки автоподключения установи новый пакет Hvpn. ':''}${readiness.activated?'Изменение вступит в силу при следующем запуске.':'Для активации один раз включи маршрутизацию в приложении.'}${p.type==='openvpn'?' Логин сохраняется. Код или пароль потребуется ввести при подключении.':''}</p>`;
 }
 function settingsTab(p) {
   const d = settingsDraft(p);
-  return `<form id="profile-settings" data-profile="${esc(p.id)}"><section class="panel settings-panel"><div class="panel-head"><h2>Настройки профиля</h2><button class="button" type="button" data-action="copy-profile" data-profile="${esc(p.id)}">${icon('copy')}Создать копию</button></div><div class="field-grid"><label class="field"><span>Название профиля</span><input class="input" id="settings-name" name="name" value="${esc(d.name)}" required maxlength="80" autocomplete="off"></label><label class="field"><span>Тип подключения</span><input class="input" value="${typeName(p.type)}" disabled></label></div>${protocolFields(p,d)}<div class="settings-divider"></div><label class="field"><span>Описание <span class="optional">необязательно</span></span><input class="input" id="settings-description" name="description" value="${esc(d.description)}" maxlength="180" placeholder="Для чего нужен этот профиль"></label>${iconPicker(p,d)}${autoConnectField(p,d)}${p.type === 'openvpn' ? `<div class="settings-divider"></div><h2>Авторизация</h2><label class="field"><span>Способ входа</span><select id="settings-auth" name="authMode"><option value="otp"${d.authMode==='otp'?' selected':''}>Логин и одноразовый код</option><option value="password"${d.authMode==='password'?' selected':''}>Логин и постоянный пароль</option></select><small>${d.authMode==='otp'?'Одноразовый код запрашивается при каждом подключении.':'Если логин и пароль заполнены, повторно спрашивать их не будем.'}</small></label><div class="field-grid"><label class="field"><span>Логин</span><input class="input" id="settings-username" name="username" value="${esc(d.username)}" maxlength="128" placeholder="username" autocomplete="off"></label>${d.authMode==='password' ? `<label class="field"><span>Пароль</span><div class="credential-field"><input class="input" id="settings-password" name="password" type="password" value="${esc(d.password)}" placeholder="Запрашивать при подключении" autocomplete="new-password" maxlength="512"><button type="button" class="icon-button" data-action="reveal" data-target="settings-password" aria-label="Показать пароль">${icon('eye')}</button></div></label>` : `<div class="field"><span>Одноразовый код</span><input class="input" placeholder="Вводится при подключении" disabled><small>Код не сохраняется.</small></div>`}</div><div class="form-note">${icon('lock')}Логин сохраняется локальным демоном и останется после перезагрузки. Постоянный пароль хранится только в памяти вкладки; одноразовый код не сохраняется.</div>` : ''}<div class="form-error" id="settings-error" role="alert"></div><div class="editor-foot"><small>Изменения относятся только к этому профилю.</small><button class="button primary" type="submit">${icon('check')}Сохранить</button></div></section></form><section class="panel settings-panel danger-zone"><div><h3>Удалить профиль</h3><p>Будут удалены его настройки и список конфигураций.</p></div><button class="button danger" data-action="delete-profile" data-profile="${esc(p.id)}">${icon('trash')}Удалить</button></section>`;
+  return `<form id="profile-settings" data-profile="${esc(p.id)}"><section class="panel settings-panel"><div class="panel-head"><h2>Настройки профиля</h2><button class="button" type="button" data-action="copy-profile" data-profile="${esc(p.id)}">${icon('copy')}Создать копию</button></div><div class="field-grid"><label class="field"><span>Название профиля</span><input class="input" id="settings-name" name="name" value="${esc(d.name)}" required maxlength="80" autocomplete="off"></label><label class="field"><span>Тип подключения</span><input class="input" value="${typeName(p.type)}" disabled></label></div>${protocolFields(p,d)}<div class="settings-divider"></div><label class="field"><span>Описание <span class="optional">необязательно</span></span><input class="input" id="settings-description" name="description" value="${esc(d.description)}" maxlength="180" placeholder="Для чего нужен этот профиль"></label>${iconPicker(p,d)}${autoConnectField(p,d)}${networkFields(p,d)}${p.type === 'openvpn' ? `<div class="settings-divider"></div><h2>Авторизация</h2><label class="field"><span>Способ входа</span><select id="settings-auth" name="authMode"><option value="otp"${d.authMode==='otp'?' selected':''}>Логин и одноразовый код</option><option value="password"${d.authMode==='password'?' selected':''}>Логин и постоянный пароль</option></select><small>${d.authMode==='otp'?'Одноразовый код запрашивается при каждом подключении.':'Если логин и пароль заполнены, повторно спрашивать их не будем.'}</small></label><div class="field-grid"><label class="field"><span>Логин</span><input class="input" id="settings-username" name="username" value="${esc(d.username)}" maxlength="128" placeholder="username" autocomplete="off"></label>${d.authMode==='password' ? `<label class="field"><span>Пароль</span><div class="credential-field"><input class="input" id="settings-password" name="password" type="password" value="${esc(d.password)}" placeholder="Запрашивать при подключении" autocomplete="new-password" maxlength="512"><button type="button" class="icon-button" data-action="reveal" data-target="settings-password" aria-label="Показать пароль">${icon('eye')}</button></div></label>` : `<div class="field"><span>Одноразовый код</span><input class="input" placeholder="Вводится при подключении" disabled><small>Код не сохраняется.</small></div>`}</div><div class="form-note">${icon('lock')}Логин сохраняется локальным демоном и останется после перезагрузки. Постоянный пароль хранится только в памяти вкладки; одноразовый код не сохраняется.</div>` : ''}<div class="form-error" id="settings-error" role="alert"></div><div class="editor-foot"><small>Изменения относятся только к этому профилю.</small><button class="button primary" type="submit">${icon('check')}Сохранить</button></div></section></form><section class="panel settings-panel danger-zone"><div><h3>Удалить профиль</h3><p>Будут удалены его настройки и список конфигураций.</p></div><button class="button danger" data-action="delete-profile" data-profile="${esc(p.id)}">${icon('trash')}Удалить</button></section>`;
 }
 function openModal() {
   if (!modal.open) { returnFocus = document.activeElement; modal.showModal(); }
@@ -2599,6 +2610,7 @@ async function saveRoutes(p) {
 }
 async function saveSettings(form) {
   const p=findProfile(form.dataset.profile),d=settingsDraft(p);
+  if(p.type!=='direct' && d.networkMode && !d.homeIdentity){document.getElementById('settings-error').textContent='Сначала запомни домашнюю сеть.';return;}
   if(!d.name.trim()){document.getElementById('settings-error').textContent='Укажи название профиля.';return;}
   if(p.type==='subscription'){
     if(d.protocolPolicy?.endsWith(':')){document.getElementById('settings-error').textContent='Разреши хотя бы один протокол.';return;}
@@ -2607,6 +2619,7 @@ async function saveSettings(form) {
   p.name=d.name.trim();p.description=d.description.trim();p.authMode=d.authMode;
   p.icon=profileIconId(d.icon);
   if(readiness.autoConnect===true)p.autoConnect=d.autoConnect===true;
+  if(p.type!=='direct')p.networkRule=d.networkMode?d.networkMode+'|'+d.homeIdentity:'';
   if(p.type==='openvpn'){p.username=d.username.trim();credentials.set(p.id,{password:d.authMode==='password'?d.password:''});cardAuthDrafts.delete(p.id);}
   if(await persist()){addEvent('Настройки профиля сохранены',p.name);render();toast('Настройки сохранены.');}
 }
@@ -2959,6 +2972,21 @@ document.addEventListener('click',async event=>{
     if(action==='edit-source'||action==='delete-source')return editSource(source,action==='delete-source');
     return command(action,'',{configId:source.id,serverId:button.dataset.server||''});
   }
+  if(action==='remember-home' && p){
+    button.disabled=true;
+    const draft=settingsDraft(p);
+    try{
+      const data=await api('/api/hvpn/home-network',{});
+      if(!data.identity)throw new Error('Не удалось определить домашнюю сеть.');
+      draft.homeIdentity=data.identity;
+      draft.networkMode||='away';
+      draft.autoConnect=true;
+      render();
+      toast('Сеть определена. Сохрани настройки профиля.');
+    }catch(error){toast(error.message);}
+    finally{button.disabled=false;}
+    return;
+  }
   if(action==='reset-appearance'){
     for(const [kind,percent] of Object.entries(defaults))saveBackground(kind,percent);
     toast('Восстановлено оформление по умолчанию.');return;
@@ -3212,6 +3240,11 @@ document.addEventListener('change',event=>{
   if(input.id==='profile-filter'){filterType=input.value;document.getElementById('profiles-list').innerHTML=profileRows();}
   if(input.dataset.geoChoice){const draft=editorDraft(input);if(draft){const key=input.dataset.tab;draft.geo[key]=input.checked?[...new Set([...draft.geo[key],input.dataset.geoChoice])]:draft.geo[key].filter(id=>id!==input.dataset.geoChoice);render();}}
   if(input.closest('#geo-form'))geoFormDraft=Object.fromEntries(new FormData(input.closest('#geo-form')));
+  if(input.name==='networkMode' && input.form?.id==='profile-settings'){
+    const d=settingsDraft(findProfile(input.form.dataset.profile));
+    d.networkMode=input.value;
+    if(d.networkMode){d.autoConnect=true;render();}
+  }
   if(input.id==='settings-auth'){const p=findProfile(currentRoute.id);if(p){settingsDraft(p).authMode=input.value;render();}}
   if(input.name==='icon' && input.form?.id==='profile-settings')render();
   if(input.id==='config-files'||input.id==='cert-files'){
@@ -3342,10 +3375,14 @@ window.hvpnMenu=async function(action,id,configId){
   if(action==='auto-start'||action==='auto-stop'){
     if(!daemonOnline||!daemonReady||readiness.local)return menuSnapshot();
     const start=action==='auto-start', issues=[];
+    if(start && !enforcementActive && !waitingForNetwork && state.profiles.some(p=>p.autoConnect && p.networkRule)){
+      await command('start-routing','general');
+      return menuSnapshot();
+    }
     const running=p=>['on','connecting','waiting','stopping'].includes(menuRow(p).status);
     for(const entry of state.profiles.filter(p=>p.autoConnect&&p.type!=='direct')){
       const p=findProfile(entry.id);
-      if(!p?.autoConnect||running(p)===start||menuRow(p).status==='stopping')continue;
+      if(!p?.autoConnect||(start&&getRuntime(p).networkPaused)||running(p)===start||menuRow(p).status==='stopping')continue;
       if(start&&(ciscoServer(p)||p.type==='openvpn'&&getRuntime(p).needsLogin!==false)){
         issues.push(menuLabel(p.name)+' — нужен вход');
         continue;

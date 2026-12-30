@@ -18,7 +18,8 @@ data class Profile(val id: String, val name: String, val icon: Int, val type: St
                    val server: String = "—", val maskedIp: String = "—", val duration: String = "—",
                    val received: String = "—", val sent: String = "—", val archive: List<Source> = emptyList(), val failed:Boolean=false, val all:Boolean=false,
                    val activeNodeId:String?=null,val checks:List<String> = emptyList(),
-                   val autoConnect:Boolean=false,val username:String="",val otp:Boolean=false,val privateRoute:String?=null,val lastNode:String?=null,val retrying:Boolean=false,val retryStage:String?=null, val stats:SessionStats=SessionStats(), val description:String="",val protocolPolicy:String="") {
+                   val autoConnect:Boolean=false,val username:String="",val otp:Boolean=false,val privateRoute:String?=null,val lastNode:String?=null,val retrying:Boolean=false,val retryStage:String?=null, val stats:SessionStats=SessionStats(), val description:String="",val protocolPolicy:String="",
+                   val networkRule:String="",val networkPaused:Boolean=false) {
     val needsAuth get()=sources.any { it.enabled && it.servers.any { n->n.enabled && it.accepts(n) && n.needsAuth } }
     val direct get() = id == "general"
     val hasSelection get()=!direct && sources.firstOrNull()?.family=="Подписки"
@@ -28,6 +29,7 @@ data class Profile(val id: String, val name: String, val icon: Int, val type: St
         direct && connected -> "Правила активны"
         direct -> "Напрямую"
         connected -> "Подключён"
+        networkPaused && autoConnect -> if(networkRule.startsWith("away|")) "Пауза дома" else "Ожидание домашней сети"
         else -> "Отключён"
     }
 }
@@ -76,6 +78,7 @@ data class Reply(val state: Snapshot, val result: String? = null, val error: Str
 class SourcePreview(val summary:String, val save:suspend (String)->Reply)
 
 interface Client {
+    suspend fun identifyHome():String? = null
     suspend fun preview(text:String, uri:android.net.Uri?, subscription:Boolean, replaceId:String?, receive:(SourcePreview)->Unit):Reply=error("demo")
     suspend fun services(op:String,profile:String="",index:Int?=null):org.json.JSONObject? = null
     val demo: Boolean

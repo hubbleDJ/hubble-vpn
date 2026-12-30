@@ -20,6 +20,7 @@ import (
 	"hvpn/catalog"
 	"hvpn/core"
 	"hvpn/drivers/custom"
+	"hvpn/internal/homenet"
 	"hvpn/internal/links"
 	"hvpn/internal/packet"
 	"hvpn/internal/sitecheck"
@@ -31,6 +32,7 @@ type ruleSet struct {
 }
 type configuredProfile struct {
 	ProtocolPolicy string
+	NetworkRule    string
 	ID, Route      string
 	Checks         []string
 	All            bool
@@ -80,6 +82,7 @@ type selectionResult struct {
 }
 
 type response struct {
+	HomeIdentity   string             `json:",omitempty"`
 	Import         *links.Report      `json:",omitempty"`
 	Services       *sitecheck.Catalog `json:",omitempty"`
 	Ticket         *sitecheck.Ticket  `json:",omitempty"`
@@ -221,7 +224,7 @@ func (e *engine) apply(input config) error {
 		if p.ID == core.General {
 			continue
 		}
-		if !validChecks(p.Checks) {
+		if !validChecks(p.Checks) || !homenet.Valid(p.NetworkRule) {
 			return core.ErrConfig
 		}
 		spec := core.Profile{ID: p.ID, ProtocolPolicy: p.ProtocolPolicy}
@@ -477,6 +480,9 @@ func (e *engine) execute(r request, out *response) error {
 		defer func() { e.transport.login = nil }()
 	}
 	switch r.Op {
+	case "home-network":
+		out.HomeIdentity = homenet.Identify(ctx, r.Host, e.up.DialContext)
+		return nil
 	case "services", "refresh-services":
 		if r.Op == "refresh-services" {
 			if err := sitecheck.Update(ctx, os.Getenv("HVPN_CHECKS_DIR"), e.core.DialContext); err != nil {

@@ -349,6 +349,18 @@ def validate_state(raw, *, strict=True):
                    'username': login_name(p.get('username', '')) if kind == 'openvpn' else '',
                    'authMode': 'otp' if p.get('authMode') == 'otp' else 'password', 'configs': [], 'archive': [],
                    'accessChecks': []}
+        network = p.get('networkRule', '')
+        if network != '':
+            try:
+                mode, gateway, subnet, pin = network.split('|')
+                ip, lan = ipaddress.IPv4Address(gateway), ipaddress.IPv4Network(subnet)
+                if (kind == 'direct' or mode not in ('away', 'home') or ip not in lan or
+                        not any(ip in ipaddress.IPv4Network(block) for block in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')) or
+                        not 8 <= lan.prefixlen <= 30 or str(lan) != subnet or not re.fullmatch('[a-f0-9]{64}', pin)):
+                    raise ValueError()
+            except (ValueError, AttributeError):
+                raise HvpnError('Проверь условия подключения профиля.')
+            profile['networkRule'] = network
         policy = p.get('protocolPolicy', '')
         if policy and kind == 'subscription':
             if not isinstance(policy, str) or len(policy)>512 or not re.fullmatch(r'(auto|only:[a-z0-9]+|priority:[a-z0-9]+(?:[,;][a-z0-9]+)*)', policy):
@@ -1030,6 +1042,8 @@ class HvpnStore:
                         p[key] = old_p[key]
                 if old_p and 'icon' not in supplied_profiles[p['id']]:
                     p['icon'] = old_p.get('icon', '')
+                if old_p and old_p.get('networkRule') and 'networkRule' not in supplied_profiles[p['id']]:
+                    p['networkRule'] = old_p['networkRule']
                 if old_p and 'autoConnect' not in supplied_profiles[p['id']]:
                     p['autoConnect'] = old_p.get('autoConnect', False)
                 if (old_p and p['type'] == old_p['type'] == 'openvpn'

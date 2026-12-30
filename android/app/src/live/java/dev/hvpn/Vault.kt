@@ -148,7 +148,7 @@ internal class Vault(private val app: Application, replacement:CatalogStorage?=n
                 type=p.getString("type"),lastNode=p.optString("lastNode").ifBlank{null},privateRoute=p.optString("privateRoute").ifBlank { null },route=p.optString("route").ifBlank { null },sources=sources.filterIndexed { i,_-> !p.getJSONArray("sources").getJSONObject(i).optBoolean("archive") },
                 archive=sources.filterIndexed { i,_-> p.getJSONArray("sources").getJSONObject(i).optBoolean("archive") },
                 all=p.optBoolean("all"),autoConnect=p.optBoolean("autoConnect"),username=p.optString("username"),otp=p.optBoolean("otp"),
-                protocolPolicy=p.optString("protocolPolicy"),checks=p.optJSONArray("checks")?.let { a->List(a.length()){a.getString(it)} }.orEmpty())
+                networkRule=p.optString("networkRule"),protocolPolicy=p.optString("protocolPolicy"),checks=p.optJSONArray("checks")?.let { a->List(a.length()){a.getString(it)} }.orEmpty())
         }
         val sets=doc.list("sets").map { r ->
             Rules(r.getString("id"),r.getString("name"),R.drawable.i_waypoints,Action.entries.associateWith { action ->
@@ -199,7 +199,7 @@ internal class Vault(private val app: Application, replacement:CatalogStorage?=n
         }
         val profiles=state.vpn.map { p ->
             JSONObject().put("id",p.id).put("name",p.name).put("type",p.type).put("route",p.route).put("privateRoute",p.privateRoute).put("lastNode",p.lastNode).put("all",p.all)
-                .put("protocolPolicy",p.protocolPolicy).put("description",p.description).put("icon",p.iconKey).put("checks",JSONArray(p.checks)).put("autoConnect",p.autoConnect).put("username",p.username).put("otp",p.otp)
+                .put("networkRule",p.networkRule).put("protocolPolicy",p.protocolPolicy).put("description",p.description).put("icon",p.iconKey).put("checks",JSONArray(p.checks)).put("autoConnect",p.autoConnect).put("username",p.username).put("otp",p.otp)
                 .put("sources",JSONArray(p.sources.map { source(it,p) }+p.archive.map { source(it,p,true) }))
         }
         val sets=(if(includeStored) state.sets else state.assignedRules()).map { r ->

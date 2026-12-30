@@ -16,9 +16,10 @@ import (
 // Only the broker reads the route plan used to install routes. No prefix or
 // network device is accepted from a panel request or a saved configuration.
 type systemRoute struct {
-	prefix netip.Prefix
-	name   string
-	scoped bool
+	prefix  netip.Prefix
+	name    string
+	scoped  bool
+	gateway netip.Addr
 }
 type routeTable []systemRoute
 
@@ -67,7 +68,7 @@ func readRoutes() (routeTable, error) {
 			if bits == 0 || bits != dst.BitLen() {
 				continue
 			}
-			routes = append(routes, systemRoute{netip.PrefixFrom(dst, ones).Masked(), names[m.Index], m.Flags&unix.RTF_IFSCOPE != 0})
+			routes = append(routes, systemRoute{netip.PrefixFrom(dst, ones).Masked(), names[m.Index], m.Flags&unix.RTF_IFSCOPE != 0, routeAddress(m.Addrs[unix.RTAX_GATEWAY])})
 		}
 	}
 	return routes, nil

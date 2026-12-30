@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,11 +22,12 @@ import (
 )
 
 func TestParityTransfer(t *testing.T) {
+	rule := "away|192.168.10.1|192.168.10.0/24|" + strings.Repeat("a", 64)
 	a := emptyArchive()
 	a.Settings = object{"ipMode": "ipv4", "pingIntervalSeconds": 60, "probeConcurrency": 8, "switchThresholdMs": 450}
 	a.Geo = []object{{"id": "code", "kind": "geosite", "code": "telegram"}}
 	a.Profiles = []object{
-		{"id": "ssh", "type": "ssh", "autoConnect": true, "custom": object{"host": "server.example.org", "port": 22, "key": "SHA256:" + base64.RawStdEncoding.EncodeToString(random(32)), "user": "tester"},
+		{"id": "ssh", "type": "ssh", "autoConnect": true, "networkRule": rule, "custom": object{"host": "server.example.org", "port": 22, "key": "SHA256:" + base64.RawStdEncoding.EncodeToString(random(32)), "user": "tester"},
 			"accessChecks": []object{{"url": "https://example.org/"}}, "routing": object{"geo": object{"proxy": []string{"code"}}}},
 		{"id": "direct1", "type": "bypass", "routing": object{"proxy": []string{"example.org"}}},
 		{"id": "office", "type": "openvpn", "configs": []object{{"id": "ovpn"}}, "authMode": "otp"},
@@ -44,7 +46,7 @@ func TestParityTransfer(t *testing.T) {
 	if len(again.Profiles) != 3 || len(again.Keys) != 1 || len(again.Bundles) != 1 || len(again.Geo) != 1 || text(again.Geo[0], "code") != "telegram" || text(again.Settings, "ipMode") != "ipv4" {
 		t.Fatal("missing dependencies")
 	}
-	if !flag(again.Profiles[0], "autoConnect") || len(list(again.Profiles[0], "accessChecks")) != 1 || text(again.Profiles[2], "authMode") != "otp" {
+	if text(again.Profiles[0], "networkRule") != rule || !flag(again.Profiles[0], "autoConnect") || len(list(again.Profiles[0], "accessChecks")) != 1 || text(again.Profiles[2], "authMode") != "otp" {
 		t.Fatal("profile settings lost")
 	}
 }

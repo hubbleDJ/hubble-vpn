@@ -83,7 +83,7 @@ liveAbis.each { abi, suffix ->
         inputs.files(rootProject.file('native/toolchain.sh'), rootProject.file('native/build-core.sh'))
         inputs.files(fileTree(rootProject.file('engine')) { include '*.go','go.mod','go.sum' })
         inputs.files(fileTree(rootProject.file('..')) {
-            include 'core/*.go', 'internal/links/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
+            include 'core/*.go', 'internal/links/*.go', 'drivers/**/*.go', 'internal/engine/*.go', 'internal/packet/*.go','internal/nearby/*.go','internal/homenet/*.go','internal/sitecheck/*.go','internal/sitecheck/*.json',
                     'catalog/*.go','release/channel.go','release/channel.properties','go.mod','go.sum'
         })
         inputs.property('abi', abi)

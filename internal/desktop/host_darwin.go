@@ -203,6 +203,7 @@ func worker(ctx context.Context) error {
 		}
 		app.startCapture = func(k *core.Core, mode string) (*capture, error) { return outside.start(life, client, k, mode) }
 		board := newBoard(life, app, home, binaries+"/management.pyz")
+		board.probeHome = newNetworkProbe()
 		board.initialize()
 		if life.Err() == nil {
 			go board.maintain()

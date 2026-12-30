@@ -128,10 +128,19 @@ func (b *board) maintain() {
 			paused := b.a.rollback != nil
 			b.a.mu.Unlock()
 			first := startup
+			if (startup || b.wanted[core.General]) && !b.busy("stop-routing", "") && !b.busy("start-routing", "") {
+				identity, online := b.sampleNetwork()
+				b.reconcileNetwork(identity, online, startup)
+			}
 			if startup {
 				for _, p := range b.pub.prefs.Profiles {
 					if p.AutoConnect {
-						b.wanted[p.ID] = true
+						if b.pausedByNetwork(p.ID) {
+							// Keep observing the physical network even if the only VPN is paused.
+							b.wanted[core.General] = true
+						} else {
+							b.wanted[p.ID] = true
+						}
 					}
 				}
 				startup = false

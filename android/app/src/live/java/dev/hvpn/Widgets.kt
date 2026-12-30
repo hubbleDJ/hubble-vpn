@@ -25,7 +25,7 @@ internal data class WidgetModel(val rows:List<WidgetRow>,val autoCount:Int,val a
 private fun String.displayName()=if(contains("://") || contains("-----BEGIN"))"VPN" else
     take(90).filterNot { it.isISOControl() }
 
-internal fun Snapshot.widgetModel(request:Request?):WidgetModel {
+internal fun Snapshot.widgetModel(request:Request?,startedByAuto:Boolean=false):WidgetModel {
     val busy=request?.takeIf { it.command in listOf(Command.CONNECT,Command.RECONNECT,Command.DISCONNECT) }?.profile
     val rows=profiles.map { p ->
         val text=when {
@@ -38,7 +38,9 @@ internal fun Snapshot.widgetModel(request:Request?):WidgetModel {
         WidgetRow(p.id,p.name.displayName(),p.icon,text,p.latency.ms(),p.inUse,p.failed,
             p.connected,p.direct,p.needsAuth,p.id==busy,p.sources.isEmpty())
     }
-    return WidgetModel(rows,automatic.size,autoActive,automatic.any { it.direct } ||
+    val waiting=startedByAuto && running && vpn.none { it.inUse } &&
+        automatic.any { it.networkPaused } && autoRequests(true).isEmpty()
+    return WidgetModel(rows,automatic.size,autoActive || waiting,automatic.any { it.direct } ||
         autoRequests(true).isNotEmpty(),automatic.any { it.id==busy })
 }
 
@@ -63,7 +65,7 @@ open class VpnWidget:AppWidgetProvider() {
             try {
                 val backend=createClient(app) as Backend
                 backend.loadForWidgets()
-                Widgets.update(app,backend.snapshots.value.widgetModel(backend.currentCommand.value))
+                Widgets.update(app,backend.snapshots.value.widgetModel(backend.currentCommand.value,backend.autoStartedTunnel))
             } finally {pending.finish()}
         }
     }
@@ -86,7 +88,7 @@ class WidgetActionActivity:ComponentActivity() {
                 val backend=createClient(application) as Backend
                 CoroutineScope(Dispatchers.IO).launch {
                     backend.sync()
-                    Widgets.update(application,backend.snapshots.value.widgetModel(null))
+                    Widgets.update(application,backend.snapshots.value.widgetModel(null,backend.autoStartedTunnel))
                 }
                 finish()
             } else consent.launch(permission)

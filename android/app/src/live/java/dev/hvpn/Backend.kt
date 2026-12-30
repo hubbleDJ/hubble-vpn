@@ -39,7 +39,9 @@ class Backend(private val app: Application) : Client {
     private var process:Engine?=null
     private val networkEvents=kotlinx.coroutines.channels.Channel<Pair<Engine,NetworkEvent>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     private var schedule:Job?=null
-    private var autoStartedTunnel=false
+    @Volatile internal var autoStartedTunnel=false
+        private set
+    private val conditions=ConnectionConditions()
     internal val autoSync=CatalogSync(app,this,scope)
     init {
         autoSync.start()
@@ -47,7 +49,7 @@ class Backend(private val app: Application) : Client {
             for((engine,event) in networkEvents)updateNetwork(engine,event)
         }
         scope.launch {
-            combine(snapshots,currentCommand) { data,command -> data.widgetModel(command) }
+            combine(snapshots,currentCommand) { data,command -> data.widgetModel(command,autoStartedTunnel) }
                 .distinctUntilChanged().collect { model ->
                     if(loaded) Widgets.update(app,model)
                 }
@@ -56,6 +58,7 @@ class Backend(private val app: Application) : Client {
     override fun initial()=state
 
     private fun shutdown() {
+        conditions.clear()
         autoStartedTunnel=false
         schedule?.cancel()
         schedule=null
@@ -63,7 +66,7 @@ class Backend(private val app: Application) : Client {
         process=null
         worker.service?.engineExited(worker)
         worker.close()
-        state=state.copy(running=false,profiles=state.profiles.map { it.reset() })
+        state=state.copy(running=false,profiles=state.profiles.map { it.reset().copy(networkPaused=false) })
     }
     private fun Profile.reset()=copy(stats=SessionStats(),connected=false,failed=false,retrying=false,retryStage=null,activeNodeId=null,server="—",maskedIp="—",duration="—",received="—",sent="—",latency=null)
 
@@ -143,11 +146,40 @@ class Backend(private val app: Application) : Client {
     private fun JSONObject.checkError() {
         optString("Error").takeIf {it.isNotBlank()}?.let{throw Problem(it)}
     }
+    override suspend fun identifyHome():String? {
+        var result:String?=null
+        operation {
+            result=engine().homeIdentity(app,null)
+            Reply(state)
+        }
+        return result?.takeIf { it.isNotBlank() }
+    }
+
+    private fun evaluateNetwork(worker:Engine,initial:Boolean):List<Request> {
+        val rules=state.vpn.filter { it.hasCondition }.map { it.networkRule }
+        val identity=if(rules.isEmpty()) "" else worker.homeIdentity(app,rules)
+        val (updated,actions)=conditions.evaluate(state,identity,initial)
+        state=updated
+        return actions
+    }
+
+    private suspend fun startRouting():Reply {
+        if(state.vpn.any { it.hasCondition }) evaluateNetwork(engine(),true)
+        return execute(Request(Command.ROUTING),automatic=state.routingStarts())
+    }
+
     private suspend fun updateNetwork(worker:Engine,event:NetworkEvent)=operation {
         if(process!==worker || !worker.alive || worker.service?.isCurrent()!=true)return@operation Reply(state)
         publish(worker.call(event.command))
+        if(event==NetworkEvent.LOST || !state.running)return@operation Reply(state)
+        val actions=evaluateNetwork(worker,false)
+        for(req in actions) {
+            val p=state.vpn.firstOrNull { it.id==req.profile } ?: continue
+            if(process!==worker || !worker.alive || worker.service?.isCurrent()!=true)break
+            execute(req,saved=if(req.command==Command.CONNECT)p.lastNode else null)
+        }
         if(event==NetworkEvent.RESTORED && state.running) {
-            for(p in state.vpn.filter { it.resumeOnNetwork() }) {
+            for(p in state.vpn.filter { !it.networkPaused && it.resumeOnNetwork() && actions.none { a->a.profile==it.id } }) {
                 if(process!==worker || !worker.alive || worker.service?.isCurrent()!=true)break
                 execute(Request(Command.RECONNECT,p.id))
             }
@@ -303,9 +335,12 @@ class Backend(private val app: Application) : Client {
             publish(rollback)
             throw Problem("Не удалось сохранить настройки на устройстве.")
         }
+        fun Snapshot.rules()=vpn.filter { it.hasCondition }.associate { it.id to it.networkRule }
+        val conditionsChanged=state.rules()!=next.rules()
         secrets=kept
         state=next.copy(events=state.events.filter {ev->next.profiles.any { it.id==ev.profile }})
         publish(response)
+        if(conditionsChanged && state.running) networkEvents.trySend(worker to NetworkEvent.DNS)
         return Reply(state)
     }
     override suspend fun save(next:Snapshot,base:Snapshot?)=operation {
@@ -764,7 +799,7 @@ class Backend(private val app: Application) : Client {
         // A widget or autostart may have completed while this request was waiting.
         if(request.command==Command.ROUTING && state.running!=this.state.running) Reply(this.state)
         else if(request.command==Command.ROUTING && !this.state.running)
-            execute(request,automatic=this.state.routingStarts())
+            startRouting()
         else execute(request)
     }
     override suspend fun login(request:Request,user:String,password:String)=operation {
@@ -830,13 +865,18 @@ class Backend(private val app: Application) : Client {
                 }
             } finally {
                 service.finishWidget(startId)
-                Widgets.update(app,state.widgetModel(currentCommand.value))
+                Widgets.update(app,state.widgetModel(currentCommand.value,autoStartedTunnel))
             }
         }
     }
 
     private suspend fun autoGroup(enable:Boolean):Reply {
         val wasRunning=state.running
+        if(enable && !wasRunning && state.vpn.any { it.hasCondition }) {
+            val reply=startRouting()
+            autoStartedTunnel=state.running
+            return reply
+        }
         var error:String?=null
         for(req in state.autoRequests(enable)) {
             val p=state.vpn.first { it.id==req.profile }
@@ -867,6 +907,9 @@ class Backend(private val app: Application) : Client {
             while(isActive && worker.alive) {
                 delay(60000)
                 if(Widgets.installed(app)) sync()
+                // Recover a missed callback or a transient router handshake failure.
+                if(state.running && state.vpn.any { it.hasCondition })
+                    networkEvents.trySend(worker to NetworkEvent.DNS)
                 val now=android.os.SystemClock.elapsedRealtime()
                 if(now-lastGeo>=(state.network?.geoHours ?: 24)*3600000L) {
                     lastGeo=now

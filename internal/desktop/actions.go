@@ -76,6 +76,7 @@ func (b *board) submit(d commandData, background bool) (object, string) {
 			clear(b.retry)
 			clear(b.retryDelay)
 			clear(b.waitAuth)
+			clear(b.conditions)
 			b.resetNetworkRetry()
 		} else {
 			delete(b.wanted, id)
@@ -205,9 +206,11 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 		fresh := b.a.tun == nil && b.a.rollback == nil
 		b.a.mu.Unlock()
 		if fresh {
+			identity, online := b.sampleNetwork()
+			b.reconcileNetwork(identity, online, true)
 			for _, candidate := range b.pub.prefs.Profiles {
 				pid := candidate.ID
-				if candidate.AutoConnect && pid != core.General && !b.wanted[pid] && !b.waitAuth[pid] && !b.busy("disconnect", pid) {
+				if candidate.AutoConnect && !b.pausedByNetwork(pid) && pid != core.General && !b.wanted[pid] && !b.waitAuth[pid] && !b.busy("disconnect", pid) {
 					automatic = append(automatic, candidate)
 					hold = append(hold, pid)
 				}
@@ -248,6 +251,7 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 		}
 		if action == "tun-on" {
 			delete(b.wanted, core.General)
+			clear(b.conditions)
 		}
 		if opening && !b.activated() {
 			delete(b.wanted, id)

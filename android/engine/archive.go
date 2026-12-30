@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hvpn/core"
+	"hvpn/internal/homenet"
 	"hvpn/internal/sitecheck"
 	"maps"
 	"net"
@@ -304,6 +305,9 @@ func readArchive(data []byte, stage bool) (object, error) {
 		if len(list(p, "configs")) > 100 {
 			return nil, badArchive
 		}
+		if !homenet.Valid(text(p, "networkRule")) {
+			return nil, badArchive
+		}
 		for _, v := range list(p, "configs") {
 			c, _ := v.(object)
 			id := text(c, "id")
@@ -576,7 +580,7 @@ func readArchive(data []byte, stage bool) (object, error) {
 			saved()
 			continue
 		}
-		profiles = append(profiles, object{"id": fresh("profile"), "syncOrigin": syncOrigin(p), "checks": checks, "protocolPolicy": text(p, "protocolPolicy"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect"), "username": text(p, "username"), "otp": text(p, "authMode") == "otp", "all": (kind == "wireguard" || kind == "ssh") && flag(obj(p, "custom"), "all") && route != "", "name": name, "type": map[string]string{"wireguard": "WireGuard", "subscription": "Подписки", "ssh": "SSH", "bypass": "Напрямую", "openvpn": "OpenVPN"}[kind], "route": route, "privateRoute": private, "sources": sources})
+		profiles = append(profiles, object{"id": fresh("profile"), "syncOrigin": syncOrigin(p), "checks": checks, "protocolPolicy": text(p, "protocolPolicy"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect"), "networkRule": text(p, "networkRule"), "username": text(p, "username"), "otp": text(p, "authMode") == "otp", "all": (kind == "wireguard" || kind == "ssh") && flag(obj(p, "custom"), "all") && route != "", "name": name, "type": map[string]string{"wireguard": "WireGuard", "subscription": "Подписки", "ssh": "SSH", "bypass": "Напрямую", "openvpn": "OpenVPN"}[kind], "route": route, "privateRoute": private, "sources": sources})
 	}
 	if stage && a.Databases != nil && stageDatabases(a.Databases) != nil {
 		return nil, badArchive
