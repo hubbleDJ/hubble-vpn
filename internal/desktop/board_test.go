@@ -135,3 +135,34 @@ func TestJournalAndRanking(t *testing.T) {
 		t.Fatal("lost measurements")
 	}
 }
+
+// No scheduler here: Start must enqueue all eligible connections itself.
+func TestPanelStartRoutingWithAutoProfiles(t *testing.T) {
+	a := fixture(t)
+	b := newBoard(t.Context(), a, t.TempDir(), "not-used")
+	if err := os.Mkdir(b.dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	b.pub = publication{State: []byte("{}"), Geo: object{}, prefs: preferences{Profiles: []profile{
+		{ID: "imported", Type: "openvpn", AutoConnect: true},
+		{ID: "home", Type: "openvpn", AutoConnect: true},
+		{ID: core.General, Type: "direct"},
+	}}}
+	call, run := panelClient(t, a, "")
+	for range 2 {
+		run(object{"action": "start-routing", "profileId": core.General})
+		waitProfiles(t, a, "idle", "connected", "connected")
+		rows := call("state", nil)["runtime"].(object)["profiles"].(object)
+		if rows["imported"].(object)["status"] != "auth_required" {
+			t.Fatal("expected a login prompt")
+		}
+		run(object{"action": "disconnect", "profileId": "home"})
+		// A repeated Start while already active must preserve a manual stop.
+		opts := run(object{"action": "start-routing", "profileId": core.General})
+		if opts["profiles"].(object)["home"].(object)["requested"] != false {
+			t.Fatal("duplicate start undid manual stop")
+		}
+		run(object{"action": "stop-routing", "profileId": core.General})
+		waitProfiles(t, a, "idle", "idle", "idle")
+	}
+}

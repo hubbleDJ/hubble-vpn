@@ -65,37 +65,43 @@ type request struct {
 	Index                                 *int
 	Op, Profile, Host, Raw, Socket, Saved string
 	DNS, Nodes                            []string
+	Automatic                             map[string]string
 	Config                                config
 	Login                                 *login
 	Format                                string
 	File                                  []byte
 }
 type pushKey struct{}
+type selectionResult struct {
+	RejectedProfile string         `json:",omitempty"`
+	Rejected        []rejectedNode `json:",omitempty"`
+	PushNode        string         `json:",omitempty"`
+	Pushed          []string       `json:",omitempty"`
+}
+
 type response struct {
-	Import          *links.Report      `json:",omitempty"`
-	Services        *sitecheck.Catalog `json:",omitempty"`
-	Ticket          *sitecheck.Ticket  `json:",omitempty"`
-	Collected       bool               `json:",omitempty"`
-	DirectMS        int64              `json:",omitempty"`
-	ExitAt          map[string]int64   `json:",omitempty"`
-	Sites           []siteCheck        `json:",omitempty"`
-	SitesAt         int64              `json:",omitempty"`
-	Observations    []observation      `json:",omitempty"`
-	RetryInSeconds  map[string]int     `json:",omitempty"`
-	RejectedProfile string             `json:",omitempty"`
-	Rejected        []rejectedNode     `json:",omitempty"`
-	PushNode        string             `json:",omitempty"`
-	Pushed          []string           `json:",omitempty"`
-	Error           string
-	Bundle          string            `json:",omitempty"`
-	Results         []int64           `json:",omitempty"`
-	Exits           map[string]string `json:",omitempty"`
-	Running         bool
-	Servers         []descriptor
-	Status          []core.Status
-	Route           *core.Route
-	HTTPS           string `json:",omitempty"`
-	Ping            map[string]int64
+	Import         *links.Report      `json:",omitempty"`
+	Services       *sitecheck.Catalog `json:",omitempty"`
+	Ticket         *sitecheck.Ticket  `json:",omitempty"`
+	Collected      bool               `json:",omitempty"`
+	DirectMS       int64              `json:",omitempty"`
+	ExitAt         map[string]int64   `json:",omitempty"`
+	Sites          []siteCheck        `json:",omitempty"`
+	SitesAt        int64              `json:",omitempty"`
+	Observations   []observation      `json:",omitempty"`
+	RetryInSeconds map[string]int     `json:",omitempty"`
+	selectionResult
+	Starts  map[string]*selectionResult `json:",omitempty"`
+	Error   string
+	Bundle  string            `json:",omitempty"`
+	Results []int64           `json:",omitempty"`
+	Exits   map[string]string `json:",omitempty"`
+	Running bool
+	Servers []descriptor
+	Status  []core.Status
+	Route   *core.Route
+	HTTPS   string `json:",omitempty"`
+	Ping    map[string]int64
 }
 type engine struct {
 	browser   sitecheck.Browser
@@ -564,6 +570,9 @@ func (e *engine) execute(r request, out *response) error {
 		if e.capture != nil {
 			return core.ErrBusy
 		}
+		if len(r.Automatic) != 0 && (r.Login != nil || r.Profile != "") {
+			return core.ErrConfig
+		}
 		dev, err := receive(r.Socket)
 		if err != nil {
 			return err
@@ -571,7 +580,10 @@ func (e *engine) execute(r request, out *response) error {
 		// Queue packets in the OS until the first route is confirmed or blocked.
 		var opening error
 		if r.Profile != "" {
-			opening = e.selectProfile(context.WithValue(ctx, pushKey{}, out), r.Profile, false, r.Saved, out)
+			opening = e.selectProfile(ctx, r.Profile, false, r.Saved, &out.selectionResult, e.progress)
+		} else if len(r.Automatic) != 0 {
+			// Reserve every selected route before the first packet is read.
+			out.Starts = e.reserveStarts(r.Automatic)
 		}
 		s, err := packet.Start(dev, packet.Config{Router: e.core, Mode: e.config.IPMode, Query: e.up.query})
 		if err != nil {
@@ -579,6 +591,7 @@ func (e *engine) execute(r request, out *response) error {
 			return err
 		}
 		e.capture = s
+		e.startAutomatic(ctx, r.Automatic, out.Starts)
 		e.startMonitor()
 		return opening
 	case "check":
@@ -594,7 +607,7 @@ func (e *engine) execute(r request, out *response) error {
 		if e.capture == nil {
 			return core.ErrBinding
 		}
-		return e.selectProfile(context.WithValue(ctx, pushKey{}, out), r.Profile, r.Op == "reconnect", r.Saved, out)
+		return e.selectProfile(ctx, r.Profile, r.Op == "reconnect", r.Saved, &out.selectionResult, e.progress)
 	case "access":
 		return e.access(ctx, r, out)
 	case "disconnect":

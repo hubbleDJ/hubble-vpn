@@ -36,6 +36,18 @@ class WidgetAndCatalogTest {
         assertTrue(snapshot.copy(running=true).canStopAutoRouting(true))
     }
 
+    @Test fun routingStartSelectsOnlyEligibleAutoProfilesWithIndividualHints() {
+        val login=source.copy(servers=listOf(Server("Login",null,needsAuth=true)))
+        val configured=snapshot.copy(profiles=listOf(
+            auto.copy(lastNode="last"), auto.copy(id="other"), manual,
+            auto.copy(id="login",sources=listOf(login)),
+            auto.copy(id="empty",sources=emptyList()),
+            auto.copy(id="disabled",sources=listOf(source.copy(enabled=false))),
+            direct.copy(autoConnect=true)))
+        assertEquals(mapOf("auto" to "last","other" to ""),configured.routingStarts())
+        assertTrue(configured.copy(profiles=listOf(manual,direct)).routingStarts().isEmpty())
+    }
+
     @Test fun doNotConnectEmptyOrInteractiveProfilesAutomatically() {
         val login=source.copy(servers=listOf(Server("Login",null,needsAuth=true)))
         assertTrue(snapshot.copy(profiles=listOf(auto.copy(sources=listOf(login)))).autoRequests(true).isEmpty())

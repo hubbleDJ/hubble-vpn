@@ -156,7 +156,7 @@ func (d *driver) openVPN(ctx context.Context, t core.Target, b *openvpn.Bundle) 
 	if err != nil {
 		l.Close()
 	} else if push.Received {
-		if out, ok := ctx.Value(pushKey{}).(*response); ok {
+		if out, ok := ctx.Value(pushKey{}).(*selectionResult); ok {
 			out.PushNode = t.Node.ID
 			for _, r := range push.Routes {
 				out.Pushed = append(out.Pushed, "ip_cidr:"+r)

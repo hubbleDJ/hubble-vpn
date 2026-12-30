@@ -87,6 +87,20 @@ func (b *board) resumeNetwork() {
 	}
 }
 
+// Caller holds b.mu. A login prompt must not delay the other profiles.
+func (b *board) startWanted(p profile, restore bool) bool {
+	if b.needsAuth(p.ID) {
+		b.waitAuth[p.ID] = true
+		delete(b.wanted, p.ID)
+		return false
+	}
+	if _, msg := b.submit(commandData{Action: "reconnect-profile", ProfileID: p.ID, restore: restore}, true); msg != "" {
+		b.scheduleRetry(p, 30*time.Second)
+		return false
+	}
+	return true
+}
+
 func (b *board) maintain() {
 	timer := time.NewTicker(2 * time.Second)
 	defer timer.Stop()
@@ -143,15 +157,8 @@ func (b *board) maintain() {
 						continue
 					}
 					if !paused && b.wanted[id] && st.SessionID == 0 && !now.Before(b.retry[id]) && !b.busy("disconnect", id) && !b.busy("stop-routing", "") {
-						if b.needsAuth(id) {
-							b.waitAuth[id] = true
-							delete(b.wanted, id)
-							continue
-						}
-						if _, msg := b.submit(commandData{Action: "reconnect-profile", ProfileID: id, restore: first}, true); msg == "" {
+						if b.startWanted(p, first) {
 							connecting = true
-						} else {
-							b.scheduleRetry(p, 30*time.Second)
 						}
 					}
 				}

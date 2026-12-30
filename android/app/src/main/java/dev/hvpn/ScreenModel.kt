@@ -57,6 +57,8 @@ class ScreenModel(application: Application, private val saved: SavedStateHandle)
     fun queued(cmd:Command)=tasks.any { it.command==cmd }
     private var engineCommand by mutableStateOf<Request?>(null)
     fun connectionCommand(id:String):Command? {
+        if(!data.running && queued(Command.ROUTING) && data.profiles.any { it.id==id && it.canAutoConnect() })
+            return Command.CONNECT
         fun Request.matches()=profile==id && command in listOf(Command.CONNECT,Command.RECONNECT,Command.DISCONNECT)
         return engineCommand?.takeIf { it.matches() }?.command ?: tasks.firstOrNull { it.matches() }?.command
     }

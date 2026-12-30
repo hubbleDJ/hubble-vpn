@@ -126,7 +126,48 @@ func candidateChecks(sites []string, full bool, report func(rejectedNode)) core.
 		report(f)
 	})
 }
-func (e *engine) selectProfile(ctx context.Context, id string, reconnect bool, saved string, out *response) error {
+
+func (e *engine) reserveStarts(selected map[string]string) map[string]*selectionResult {
+	starts := make(map[string]*selectionResult)
+	var ids []string
+	for _, p := range e.config.Profiles {
+		if _, ok := selected[p.ID]; !ok || p.ID == core.General {
+			continue
+		}
+		eligible := false
+		for _, node := range p.Nodes {
+			if node.Disabled {
+				continue
+			}
+			if e.transport.nodes[node.ID].NeedsAuth {
+				eligible = false
+				break
+			}
+			eligible = true
+		}
+		if eligible {
+			ids = append(ids, p.ID)
+			starts[p.ID] = &selectionResult{}
+		}
+	}
+	e.core.HoldRoutes(ids)
+	return starts
+}
+
+func (e *engine) startAutomatic(ctx context.Context, saved map[string]string, starts map[string]*selectionResult) {
+	var wg sync.WaitGroup
+	for id, result := range starts {
+		wg.Go(func() {
+			// Each profile reports failures via its own core status. Never
+			// interleave writes to the single-profile progress stream.
+			_ = e.selectProfile(ctx, id, false, saved[id], result, nil)
+		})
+	}
+	wg.Wait()
+}
+
+func (e *engine) selectProfile(ctx context.Context, id string, reconnect bool, saved string, out *selectionResult, progress func(core.SelectionProgress)) error {
+	ctx = context.WithValue(ctx, pushKey{}, out)
 	opts := core.Selection{Reconnect: reconnect}
 	for _, p := range e.config.Profiles {
 		if p.ID != id || len(p.Nodes) == 0 {
@@ -135,7 +176,7 @@ func (e *engine) selectProfile(ctx context.Context, id string, reconnect bool, s
 		n := e.transport.nodes[p.Nodes[0].ID]
 		if n.home == nil && n.vpn == nil {
 			opts.FirstReady = true
-			opts.Progress = e.progress
+			opts.Progress = progress
 			opts.Candidates = candidateChecks(e.checks(id), false, func(f rejectedNode) {
 				out.RejectedProfile = id
 				if len(out.Rejected) < 100 {

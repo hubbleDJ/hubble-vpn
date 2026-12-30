@@ -587,7 +587,7 @@ function connectionState(profile) {
 function startRoutingButton(extraClass='') {
   const starting=isBusy('start-routing','general');
   const disabled=!daemonOnline||!daemonReady||readiness.local||starting||isBusy('stop-routing','general');
-  const hint=readiness.local?'Для запуска нужна системная служба Hvpn.':'Включить правила «Общего» без подключения VPN-профилей';
+  const hint=readiness.local?'Для запуска нужна системная служба Hvpn.':'Включить маршрутизацию и профили с автоподключением';
   return `<button type="button" class="button${extraClass}" data-action="start-routing" data-profile="general" aria-label="Запустить маршрутизацию" title="${hint}"${disabled?' disabled':''}>${starting?icon('refresh','spin'):icon('power')}${starting?'Включение…':waitingForNetwork?'Повторить сейчас':'Запустить'}</button>`;
 }
 function connectButton(profile,small=false,inline=false,compact=false) {
@@ -2056,7 +2056,7 @@ function iconPicker(p, draft) {
 }
 function autoConnectField(p,d){
   const supported=readiness.autoConnect===true&&!readiness.safeMode;
-  return `<div class="settings-divider"></div><label class="auto-connect-setting"><span><strong>Подключаться автоматически</strong><small>${p.type==='direct'?'Включать маршрутизацию и блокировку при запуске Hvpn.':'Подключать этот профиль при открытии приложения Hvpn.'}</small></span><input id="settings-auto-connect" name="autoConnect" type="checkbox" role="switch"${d.autoConnect?' checked':''}${!supported||!daemonOnline?' disabled':''}></label><p class="auto-connect-help">${!supported?'Для настройки автоподключения установи новый пакет Hvpn. ':''}${readiness.activated?'Изменение вступит в силу при следующем запуске приложения.':'Для активации один раз включи маршрутизацию в приложении.'}${p.type==='openvpn'?' Логин сохраняется. Код или пароль потребуется ввести при подключении.':''}</p>`;
+  return `<div class="settings-divider"></div><label class="auto-connect-setting"><span><strong>Подключаться автоматически</strong><small>${p.type==='direct'?'Включать маршрутизацию и блокировку при запуске Hvpn.':'Подключать этот профиль при открытии приложения и по кнопке «Запустить».'}</small></span><input id="settings-auto-connect" name="autoConnect" type="checkbox" role="switch"${d.autoConnect?' checked':''}${!supported||!daemonOnline?' disabled':''}></label><p class="auto-connect-help">${!supported?'Для настройки автоподключения установи новый пакет Hvpn. ':''}${readiness.activated?'Изменение вступит в силу при следующем запуске.':'Для активации один раз включи маршрутизацию в приложении.'}${p.type==='openvpn'?' Логин сохраняется. Код или пароль потребуется ввести при подключении.':''}</p>`;
 }
 function settingsTab(p) {
   const d = settingsDraft(p);

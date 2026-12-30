@@ -184,7 +184,8 @@ class Engine internal constructor(private val app: Application, geoDir:File, pri
             }
         } finally { onProgress("");timeout.cancel(false) }
     }
-    fun attach(service: TunnelService, profile: String?, auth:JSONObject?=null,saved:String?=null): JSONObject {
+    fun attach(service: TunnelService, profile: String?, auth:JSONObject?=null,saved:String?=null,
+               automatic:Map<String,String> = emptyMap()): JSONObject {
         this.service = service
         val socketName = "hvpn-" + UUID.randomUUID()
         val server = LocalServerSocket(socketName)
@@ -203,7 +204,8 @@ class Engine internal constructor(private val app: Application, geoDir:File, pri
                         }
                     } catch (_: IOException) { /* The native peer reports attachment failure. */ }
                 }
-                val reply = call("attach",JSONObject().put("socket",socketName).put("profile",profile).put("login",auth).put("saved",saved))
+                val reply = call("attach",JSONObject().put("socket",socketName).put("profile",profile).put("login",auth).put("saved",saved)
+                    .put("automatic",JSONObject(automatic)))
                 sender.join(500)
                 if (!reply.optBoolean("Running")) throw IOException()
                 return reply

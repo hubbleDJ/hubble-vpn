@@ -357,7 +357,7 @@ func TestStopDuringNetworkRecovery(t *testing.T) {
 	}
 }
 
-func TestFirstStartWithoutNetworkRestoresOnlyGeneral(t *testing.T) {
+func TestFirstStartWithoutNetworkRestoresAutoProfiles(t *testing.T) {
 	a := fixture(t)
 	b := newBoard(t.Context(), a, t.TempDir(), "unused")
 	if err := os.Mkdir(b.dir, 0700); err != nil {
@@ -389,7 +389,7 @@ func TestFirstStartWithoutNetworkRestoresOnlyGeneral(t *testing.T) {
 		t.Fatal("unsuccessful first start armed future launches")
 	}
 	go b.maintain()
-	waitProfiles(t, a, "idle", "idle", "connected")
+	waitProfiles(t, a, "idle", "connected", "connected")
 	if call("state", nil)["readiness"].(object)["activated"] != true || captures.Load() != 2 {
 		t.Fatal("did not recover exactly once")
 	}

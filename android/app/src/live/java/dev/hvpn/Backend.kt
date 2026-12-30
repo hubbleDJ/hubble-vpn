@@ -172,11 +172,13 @@ class Backend(private val app: Application) : Client {
         val ping=reply.optJSONObject("Ping")
         var remember=false
         val switches=mutableListOf<Event>()
-        val rejected=reply.list("Rejected")
+        val starts=reply.optJSONObject("Starts")
         val observations=reply.list("Observations").groupBy { it.optString("Profile") }
         state=state.copy(running=running,databases=vault.hasDatabases(),profiles=state.profiles.map { p ->
             val checks=observations[p.id].orEmpty()
-            switches+=p.measurements(reply,checks)
+            val attempt=starts?.optJSONObject(p.id) ?: reply
+            val rejected=attempt.list("Rejected")
+            switches+=p.measurements(attempt,checks)
             val checkIP=running && state.network?.disableIPCheck==false
             val at=reply.optJSONObject("ExitAt")?.optLong(p.id)?:0L
             val ip=if(checkIP)reply.optJSONObject("Exits")?.optString(p.id).orEmpty().ifBlank { "—" } else "—"
@@ -199,7 +201,7 @@ class Backend(private val app: Application) : Client {
             val latest=checks.associateBy { it.optString("Node") }
             val sources=(p.sources+p.archive).map {src->src.copy(servers=src.servers.map { node ->
                 val sample=latest[node.id]
-                val rejection=if(reply.optString("RejectedProfile")==p.id) rejected.firstOrNull { it.optString("ID")==node.id } else null
+                val rejection=if(attempt.optString("RejectedProfile")==p.id) rejected.firstOrNull { it.optString("ID")==node.id } else null
                 when {
                     rejection!=null && active!=node.id -> node.copy(latency=null,error=rejection.failureText())
                     ping?.has(node.id)==true -> {
@@ -761,6 +763,8 @@ class Backend(private val app: Application) : Client {
     override suspend fun perform(state:Snapshot,request:Request)=operation {
         // A widget or autostart may have completed while this request was waiting.
         if(request.command==Command.ROUTING && state.running!=this.state.running) Reply(this.state)
+        else if(request.command==Command.ROUTING && !this.state.running)
+            execute(request,automatic=this.state.routingStarts())
         else execute(request)
     }
     override suspend fun login(request:Request,user:String,password:String)=operation {
@@ -885,13 +889,14 @@ class Backend(private val app: Application) : Client {
         }
     }
 
-    private suspend fun execute(r:Request,auth:JSONObject?=null,saved:String?=null):Reply {
+    private suspend fun execute(r:Request,auth:JSONObject?=null,saved:String?=null,
+                                automatic:Map<String,String> = emptyMap()):Reply {
         currentCommand.value=r
-        return try { executeLocked(r,auth,saved) }
+        return try { executeLocked(r,auth,saved,automatic) }
         finally { selectionProgress.value="";currentCommand.value=null }
     }
 
-    private suspend fun executeLocked(r: Request,auth:JSONObject?,saved:String?):Reply {
+    private suspend fun executeLocked(r: Request,auth:JSONObject?,saved:String?,automatic:Map<String,String>):Reply {
         val p=state.profiles.first{it.id==(r.profile ?: "general")}
         val command=r.command
         if(command==Command.CONNECT && p.connected)return Reply(state)
@@ -926,21 +931,26 @@ class Backend(private val app: Application) : Client {
                 val worker=engine()
                 val reply=if(worker.service==null && command in listOf(Command.ROUTING,Command.CONNECT,Command.RECONNECT)) {
                     val service=TunnelService.start(app)
-                    try {worker.attach(service,r.profile.takeUnless {restart},auth,saved).also { scheduleUpdates(worker) }} catch(e:Exception) {service.terminate();shutdown();throw e}
+                    try {worker.attach(service,r.profile.takeUnless {restart},auth,saved,automatic).also { scheduleUpdates(worker) }} catch(e:Exception) {service.terminate();shutdown();throw e}
                 }else worker.call(command.name.lowercase(),JSONObject().put("profile",p.id).put("host",r.host).put("login",auth)
                     .put("saved",saved).put("review",command==Command.PING && r.source==null && p.hasSelection)
                     .put("nodes",JSONArray(nodes.map{it.id}.distinct())))
                 if(command==Command.PING)reply.put("PingProfile",p.id)
                 publish(reply)
                 reply.checkError()
-                val pushed=reply.optString("PushNode")
-                if(pushed.isNotEmpty()) {
-                    val current=state.vpn.first { it.id==p.id }
-                    if(current.activeNodeId==pushed) {
-                        val rules=reply.optJSONArray("Pushed")
-                        store(state.withLocalRules(current,if(rules==null) emptyList() else List(rules.length()){rules.getString(it)},pushed),secrets)
+                val starts=reply.optJSONObject("Starts")
+                var updated=state
+                for(current in state.vpn) {
+                    val attempt=starts?.optJSONObject(current.id) ?: if(current.id==p.id) reply else continue
+                    val pushed=attempt.optString("PushNode")
+                    if(pushed.isNotEmpty() && current.activeNodeId==pushed) {
+                        val rules=attempt.optJSONArray("Pushed")
+                        updated=updated.withLocalRules(current,if(rules==null) emptyList() else List(rules.length()){rules.getString(it)},pushed)
                     }
                 }
+                if(updated!==state) store(updated,secrets)
+                val failed=state.vpn.filter { it.id in automatic && !it.connected }
+                if(failed.isNotEmpty()) throw Problem("Не удалось подключить профили «"+failed.joinToString("», «") { it.name }+"».")
                 reply.optJSONObject("Route")?.let { route->
                     val name=state.profiles.find { it.id==route.getString("ProfileID") }?.name
                     result=when(route.getString("Action")) {

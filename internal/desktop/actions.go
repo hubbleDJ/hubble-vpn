@@ -198,6 +198,22 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 	var push openvpn.Push
 	revision := b.pub.Revision
 	var hold []string
+	var automatic []profile
+	if action == "tun-on" && !background {
+		// Network recovery and Retry must respect manually stopped profiles.
+		b.a.mu.Lock()
+		fresh := b.a.tun == nil && b.a.rollback == nil
+		b.a.mu.Unlock()
+		if fresh {
+			for _, candidate := range b.pub.prefs.Profiles {
+				pid := candidate.ID
+				if candidate.AutoConnect && pid != core.General && !b.wanted[pid] && !b.waitAuth[pid] && !b.busy("disconnect", pid) {
+					automatic = append(automatic, candidate)
+					hold = append(hold, pid)
+				}
+			}
+		}
+	}
 	if opening || action == "tun-on" {
 		for pid := range b.wanted {
 			if pid != core.General {
@@ -211,10 +227,22 @@ func (b *board) execute(ctx context.Context, d commandData, p profile, backgroun
 	}
 	s := b.a.handle(request{holdRoutes: hold, restore: d.restore || p.Type == "openvpn", verify: review.evaluate(p, false),
 		push: &push, background: background, Version: apiVersion, Action: action, Profile: id, Login: d.Username, Pass: d.Secret, finished: finish})
+	waiting := false
 	if s.Notice != "" {
 		b.a.mu.Lock()
-		waiting := b.a.rollback != nil
+		waiting = b.a.rollback != nil
 		b.a.mu.Unlock()
+	}
+	if s.Notice == "" || waiting {
+		for _, candidate := range automatic {
+			b.wanted[candidate.ID] = true
+			b.clearRetry(candidate.ID)
+			if !waiting {
+				b.startWanted(candidate, true)
+			}
+		}
+	}
+	if s.Notice != "" {
 		if waiting && (opening || action == "tun-on") {
 			return nil, s.Notice
 		}

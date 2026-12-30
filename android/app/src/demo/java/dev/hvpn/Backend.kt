@@ -45,8 +45,9 @@ class Backend : Client {
         delay(380)
         return when (request.command) {
             Command.ROUTING -> state.let { s ->
+                val starts=s.routingStarts()
                 Reply(s.copy(running=!s.running,profiles=s.profiles.map {
-                    it.copy(connected=!s.running && it.direct,latency=null)
+                    it.copy(connected=!s.running && (it.direct || it.id in starts),latency=null)
                 }))
             }
             Command.CHECK -> Reply(state,error="Проверка маршрута требует подключения к движку Hvpn.")

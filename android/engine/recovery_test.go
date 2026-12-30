@@ -196,3 +196,60 @@ func TestNetworkRestoreChecksActiveAndRetriesOnlyWanted(t *testing.T) {
 		})
 	}
 }
+
+type startDriver struct {
+	parityDriver
+	release chan struct{}
+}
+
+func (d startDriver) Open(ctx context.Context, target core.Target) (core.Session, error) {
+	if target.Node.ID == "slow" {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-d.release:
+			return nil, core.ErrOpen
+		}
+	}
+	return d.parityDriver.Open(ctx, target)
+}
+
+func TestRoutingStartDoesNotWaitForSlowProfile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := core.Config{BlockOnFailure: true}
+		for _, id := range []string{"slow", "fast", "manual", "login"} {
+			cfg.Profiles = append(cfg.Profiles, core.Profile{ID: id, Nodes: []core.Node{{ID: id, Protocol: "proxy"}}})
+		}
+		d := startDriver{parityDriver{"slow": time.Millisecond, "fast": time.Millisecond}, make(chan struct{})}
+		c, err := core.New(cfg, map[string]core.Driver{"proxy": d}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		e := engine{core: c, config: cfg, transport: &driver{nodes: map[string]descriptor{"login": {NeedsAuth: true}}}}
+		saved := map[string]string{"slow": "slow", "fast": "fast", "login": "", "unknown": ""}
+		starts := e.reserveStarts(saved)
+		if len(starts) != 2 || starts["slow"] == nil || starts["fast"] == nil {
+			t.Fatal("incorrect automatic profiles")
+		}
+		for id, want := range map[string]core.State{"manual": core.Idle, "login": core.Idle, "slow": core.Failed, "fast": core.Failed} {
+			if st, _ := c.Status(id); st.State != want {
+				t.Fatal(id, st.State)
+			}
+		}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			e.startAutomatic(t.Context(), saved, starts)
+		}()
+		synctest.Wait()
+		fast, _ := c.Status("fast")
+		close(d.release)
+		<-done
+		slow, _ := c.Status("slow")
+		after, _ := c.Status("fast")
+		if fast.SessionID == 0 || after.SessionID != fast.SessionID || slow.State != core.Failed {
+			t.Fatal(fast.State, after.State, slow.State)
+		}
+	})
+}
