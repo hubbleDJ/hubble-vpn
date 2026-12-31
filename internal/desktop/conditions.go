@@ -2,43 +2,49 @@ package desktop
 
 import (
 	"context"
-	"strings"
+	"slices"
+	"time"
 
 	"hvpn/core"
 	"hvpn/internal/homenet"
 )
 
 type networkDecision struct {
-	rule    string
+	rule    []homenet.Filter
 	allowed bool
 }
 
-type networkProbe func(context.Context, []string) (string, bool)
+type networkProbe func(context.Context, []homenet.Filter, wifiInfo) (homenet.Network, bool)
 
-func (b *board) networkRules() []string {
-	var rules []string
+func (b *board) networkRules() []homenet.Filter {
+	var rules []homenet.Filter
 	for _, p := range b.pub.prefs.Profiles {
-		if p.AutoConnect && p.ID != core.General && p.NetworkRule != "" {
-			rules = append(rules, p.NetworkRule)
+		if p.AutoConnect && p.ID != core.General && len(p.NetworkFilters) > 0 {
+			rules = append(rules, p.NetworkFilters...)
 		}
 	}
 	return rules
 }
 
-func (b *board) sampleNetwork() (string, bool) {
+func (b *board) sampleNetwork() (homenet.Network, bool) {
 	rules := b.networkRules()
-	if len(rules) == 0 || b.probeHome == nil {
-		return "", true
+	if len(rules) == 0 || b.probeNetwork == nil {
+		return homenet.Network{}, true
 	}
-	return b.probeHome(b.ctx, rules)
+	wifi := b.wifi
+	// Do not retain an old SSID if the UI has stopped reporting or the Mac slept.
+	if time.Since(b.wifiUpdated) > 15*time.Second {
+		wifi = wifiInfo{}
+	}
+	return b.probeNetwork(b.ctx, rules, wifi)
 }
 
 // Only transitions change the requested state. A manual stop must survive
 // subsequent scheduler ticks, and Stop Routing disarms all profiles.
-func (b *board) reconcileNetwork(identity string, online, initial bool) {
+func (b *board) reconcileNetwork(identity homenet.Network, online, initial bool) {
 	for id := range b.conditions {
 		p := b.pub.prefs.profile(id)
-		if !p.AutoConnect || p.NetworkRule == "" {
+		if !p.AutoConnect || len(p.NetworkFilters) == 0 {
 			delete(b.conditions, id)
 			if p.AutoConnect && !initial {
 				b.wanted[id] = true
@@ -46,15 +52,16 @@ func (b *board) reconcileNetwork(identity string, online, initial bool) {
 		}
 	}
 	for _, p := range b.pub.prefs.Profiles {
-		if !p.AutoConnect || p.NetworkRule == "" || p.ID == core.General {
+		if !p.AutoConnect || len(p.NetworkFilters) == 0 || p.ID == core.General {
 			continue
 		}
 		prev, ok := b.conditions[p.ID]
-		if !online && ok && prev.rule == p.NetworkRule {
+		unchanged := ok && slices.Equal(prev.rule, p.NetworkFilters)
+		if !online && unchanged {
 			continue
 		}
-		next := networkDecision{p.NetworkRule, homenet.Allows(p.NetworkRule, identity)}
-		if ok && prev == next && !initial {
+		next := networkDecision{p.NetworkFilters, homenet.Allows(p.NetworkFilters, identity)}
+		if unchanged && prev.allowed == next.allowed && !initial {
 			continue
 		}
 		b.conditions[p.ID] = next
@@ -75,15 +82,4 @@ func (b *board) pausedByNetwork(id string) bool {
 	return ok && !d.allowed
 }
 
-func matchesLink(rules []string, link string) bool {
-	if len(rules) == 0 { // user-initiated enrollment
-		return true
-	}
-	for _, rule := range rules {
-		_, saved, _ := strings.Cut(rule, "|")
-		if strings.HasPrefix(saved, link+"|") {
-			return true
-		}
-	}
-	return false
-}
+type wifiInfo struct{ Interface, SSID string }

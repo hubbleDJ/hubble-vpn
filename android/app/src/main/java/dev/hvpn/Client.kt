@@ -19,7 +19,7 @@ data class Profile(val id: String, val name: String, val icon: Int, val type: St
                    val received: String = "—", val sent: String = "—", val archive: List<Source> = emptyList(), val failed:Boolean=false, val all:Boolean=false,
                    val activeNodeId:String?=null,val checks:List<String> = emptyList(),
                    val autoConnect:Boolean=false,val username:String="",val otp:Boolean=false,val privateRoute:String?=null,val lastNode:String?=null,val retrying:Boolean=false,val retryStage:String?=null, val stats:SessionStats=SessionStats(), val description:String="",val protocolPolicy:String="",
-                   val networkRule:String="",val networkPaused:Boolean=false) {
+                   val networkFilters:List<NetworkFilter> = emptyList(),val networkPaused:Boolean=false) {
     val needsAuth get()=sources.any { it.enabled && it.servers.any { n->n.enabled && it.accepts(n) && n.needsAuth } }
     val direct get() = id == "general"
     val hasSelection get()=!direct && sources.firstOrNull()?.family=="Подписки"
@@ -29,7 +29,7 @@ data class Profile(val id: String, val name: String, val icon: Int, val type: St
         direct && connected -> "Правила активны"
         direct -> "Напрямую"
         connected -> "Подключён"
-        networkPaused && autoConnect -> if(networkRule.startsWith("away|")) "Пауза дома" else "Ожидание домашней сети"
+        networkPaused && autoConnect -> "Пауза по условиям сети"
         else -> "Отключён"
     }
 }
@@ -62,7 +62,8 @@ data class NetworkSettings(val ipMode:String="auto",val threshold:Int=800,val pa
 
 data class Snapshot(val profiles: List<Profile> = emptyList(), val sets: List<Rules> = emptyList(),
                     val events: List<Event> = emptyList(), val running: Boolean = false, val stored: List<Stored> = emptyList(),val network:NetworkSettings?=null,
-                    val geoNames:Map<String,String> = emptyMap(),val databases:Boolean=false,val library:List<Source> = emptyList()) {
+                    val geoNames:Map<String,String> = emptyMap(),val databases:Boolean=false,val library:List<Source> = emptyList(),
+                    val knownNetworks:List<KnownNetwork> = emptyList()) {
     val vpn get() = profiles.filterNot { it.direct }
     val active get() = vpn.filter { it.connected }
     val average get() = active.mapNotNull { it.latency }.takeIf { it.isNotEmpty() }?.average()?.toInt()
@@ -78,7 +79,7 @@ data class Reply(val state: Snapshot, val result: String? = null, val error: Str
 class SourcePreview(val summary:String, val save:suspend (String)->Reply)
 
 interface Client {
-    suspend fun identifyHome():String? = null
+    suspend fun currentNetwork():KnownNetwork? = null
     suspend fun preview(text:String, uri:android.net.Uri?, subscription:Boolean, replaceId:String?, receive:(SourcePreview)->Unit):Reply=error("demo")
     suspend fun services(op:String,profile:String="",index:Int?=null):org.json.JSONObject? = null
     val demo: Boolean

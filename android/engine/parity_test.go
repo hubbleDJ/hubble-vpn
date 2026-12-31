@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 	"hvpn/core"
 	"hvpn/drivers/openvpn"
+	"hvpn/internal/homenet"
 )
 
 func TestParityTransfer(t *testing.T) {
@@ -46,8 +47,29 @@ func TestParityTransfer(t *testing.T) {
 	if len(again.Profiles) != 3 || len(again.Keys) != 1 || len(again.Bundles) != 1 || len(again.Geo) != 1 || text(again.Geo[0], "code") != "telegram" || text(again.Settings, "ipMode") != "ipv4" {
 		t.Fatal("missing dependencies")
 	}
-	if text(again.Profiles[0], "networkRule") != rule || !flag(again.Profiles[0], "autoConnect") || len(list(again.Profiles[0], "accessChecks")) != 1 || text(again.Profiles[2], "authMode") != "otp" {
+	filters, err := importedFilters(again.Profiles[0])
+	if err != nil || len(filters) != 1 || filters[0] != homenet.Legacy(rule)[0] || !flag(again.Profiles[0], "autoConnect") || len(list(again.Profiles[0], "accessChecks")) != 1 || text(again.Profiles[2], "authMode") != "otp" {
 		t.Fatal("profile settings lost")
+	}
+}
+
+func TestFilterImportValidation(t *testing.T) {
+	valid := object{"name": "Lab", "ssid": "Guest", "mac": "02:12:34:56:78:90"}
+	deny := object{"name": "Other", "certificate": strings.Repeat("a", 64), "exclude": true}
+	rules, err := importedFilters(object{"networkFilters": []object{valid, deny}})
+	if err != nil || len(rules) != 2 || rules[0].SSID != "Guest" || !rules[1].Exclude {
+		t.Fatal("filters lost")
+	}
+	for _, bad := range []object{
+		{"networkFilters": []object{valid, valid}},
+		{"networkFilters": []object{{"name": "Unknown", "ssid": "Guest", "unknown": true}}},
+		{"networkFilters": []object{{"name": "Empty"}}},
+		{"networkFilters": "invalid"},
+		{"networkRule": "away|broken"},
+	} {
+		if _, err := importedFilters(bad); err == nil {
+			t.Fatal("invalid import accepted")
+		}
 	}
 }
 

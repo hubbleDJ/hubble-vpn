@@ -146,18 +146,18 @@ class Backend(private val app: Application) : Client {
     private fun JSONObject.checkError() {
         optString("Error").takeIf {it.isNotBlank()}?.let{throw Problem(it)}
     }
-    override suspend fun identifyHome():String? {
-        var result:String?=null
+    override suspend fun currentNetwork():KnownNetwork? {
+        var result:KnownNetwork?=null
         operation {
-            result=engine().homeIdentity(app,null)
+            result=engine().currentNetwork(app,null)
             Reply(state)
         }
-        return result?.takeIf { it.isNotBlank() }
+        return result
     }
 
     private fun evaluateNetwork(worker:Engine,initial:Boolean):List<Request> {
-        val rules=state.vpn.filter { it.hasCondition }.map { it.networkRule }
-        val identity=if(rules.isEmpty()) "" else worker.homeIdentity(app,rules)
+        val rules=state.vpn.filter { it.hasCondition }.flatMap { it.networkFilters }
+        val identity=if(rules.isEmpty()) KnownNetwork() else worker.currentNetwork(app,rules)
         val (updated,actions)=conditions.evaluate(state,identity,initial)
         state=updated
         return actions
@@ -299,7 +299,8 @@ class Backend(private val app: Application) : Client {
 
     private fun prepareStore(proposal:Snapshot,input:Map<String,Material>):Triple<Snapshot,MutableMap<String,Material>,JSONObject> {
         val materials=input.toMutableMap()
-        val next=proposal.withLibrary(materials)
+        val next=proposal.withLibrary(materials).withNetworks()
+        if(next.knownNetworks.size>128)throw Problem("Можно сохранить до 128 знакомых сетей.")
         val ids=next.library.map {it.id}.toSet()+next.vpn.flatMap { it.sources+it.archive }.map {it.id}.toSet()+next.stored.map {it.id}
         val kept=materials.filterKeys {it in ids}.toMutableMap()
         if((next.geoNames.keys+next.sets.geoCodes()).size>200) throw Problem("В каталоге может быть до 200 геонаборов.")
@@ -313,11 +314,11 @@ class Backend(private val app: Application) : Client {
         // Imports are validated by the helper. Copying or removing a source
         // only reuses validated data and needs no network while stopped.
         val shelfOnly=!replacingGeo && next.profiles==state.profiles && next.sets==state.sets && next.network==state.network &&
-            next.databases==state.databases && (next.library!=state.library || next.stored!=state.stored || next.geoNames!=state.geoNames)
+            next.databases==state.databases && (next.knownNetworks!=state.knownNetworks || next.library!=state.library || next.stored!=state.stored || next.geoNames!=state.geoNames)
         if(shelfOnly || (prevalidated && !state.running && process==null)) {
             vault.save(doc)
             secrets=kept
-            state=if(shelfOnly) state.copy(stored=next.stored,geoNames=next.geoNames,library=next.library)
+            state=if(shelfOnly) state.copy(stored=next.stored,geoNames=next.geoNames,library=next.library,knownNetworks=next.knownNetworks)
                 else next.copy(events=state.events.filter { ev->next.profiles.any {it.id==ev.profile} })
             return Reply(state)
         }
@@ -335,7 +336,7 @@ class Backend(private val app: Application) : Client {
             publish(rollback)
             throw Problem("Не удалось сохранить настройки на устройстве.")
         }
-        fun Snapshot.rules()=vpn.filter { it.hasCondition }.associate { it.id to it.networkRule }
+        fun Snapshot.rules()=vpn.filter { it.hasCondition }.associate { it.id to it.networkFilters }
         val conditionsChanged=state.rules()!=next.rules()
         secrets=kept
         state=next.copy(events=state.events.filter {ev->next.profiles.any { it.id==ev.profile }})
@@ -350,7 +351,7 @@ class Backend(private val app: Application) : Client {
         fun Snapshot.layout()=library.map { it.layout() } to profiles.map { p ->
             p.id to (p.sources+p.archive).map { it.layout() }
         }
-        if(base!=null && base!==state && (base.sets!=state.sets || base.layout()!=state.layout()))
+        if(base!=null && base!==state && (base.sets!=state.sets || base.knownNetworks!=state.knownNetworks || base.layout()!=state.layout()))
             throw Problem("Список обновился. Проверь изменения и повтори сохранение.")
         val latest=state.vpn.associateBy { it.id }
         val proposed=if(base==null || base===state)next else next.copy(profiles=next.profiles.map { p ->

@@ -128,14 +128,29 @@ class DesktopCatalog(unittest.TestCase):
     def test_network_conditions(self):
         data = self.send("state")
         rule = "away|192.168.10.1|192.168.10.0/24|" + "a" * 64
-        for value in (rule, None, ""):
-            p = data["state"]["profiles"][0]
-            if value is not None:
-                p["networkRule"] = value
-            else:
-                del p["networkRule"]
-            data = self.send("state", dict(state=data["state"], revision=data["revision"]))
-            self.assertEqual(data["state"]["profiles"][0].get("networkRule", ""), rule if value is None else value)
+        def save(data, status=200):
+            return self.send("state", dict(state=data["state"], revision=data["revision"]), status)
+        data["state"]["profiles"][0]["networkRule"] = rule
+        data = save(data)
+        n, = data["state"]["knownNetworks"]
+        self.assertEqual(n["certificate"], "a" * 64)
+        self.assertEqual(data["state"]["profiles"][0]["networkFilters"], [dict(n, exclude=True)])
+        del data["state"]["profiles"][0]["networkFilters"]
+        data = save(data)
+        self.assertTrue(data["state"]["profiles"][0]["networkFilters"][0]["exclude"])
+        more = dict(name="Офис", ssid="Guest", mac="02:12:34:56:78:90")
+        data["state"]["profiles"][0]["networkFilters"].append(more)
+        data = save(data)
+        self.assertIn(more, data["state"]["knownNetworks"])
+        data["state"]["profiles"][0]["networkFilters"] = []
+        data = save(data)
+        self.assertFalse(data["state"]["profiles"][0].get("networkFilters"))
+        self.assertEqual(len(data["state"]["knownNetworks"]), 2)
+        for bad in [dict(name="Empty"), dict(more, mac="invalid"), dict(n, subnet="")]:
+            data["state"]["knownNetworks"] = [bad]
+            save(data, 400)
+        data["state"]["knownNetworks"] = []
+        self.assertEqual(save(data)["state"]["knownNetworks"], [])
 
     def test_profile_icons(self):
         def save(data):

@@ -113,8 +113,12 @@ func (a *archive) addStored(raw string) error {
 func (a *archive) addProfile(p object, routes map[string]object) error {
 	id := fresh("profile")
 	out := object{"id": id, "syncOrigin": text(p, "id"), "type": "subscription", "name": text(p, "name"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect")}
-	if rule := text(p, "networkRule"); rule != "" {
-		out["networkRule"] = rule
+	filters, err := importedFilters(p)
+	if err != nil {
+		return err
+	}
+	if len(filters) > 0 {
+		out["networkFilters"] = filters
 	}
 	if v := text(p, "protocolPolicy"); v != "" {
 		out["protocolPolicy"] = v

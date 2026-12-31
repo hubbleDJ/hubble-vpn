@@ -25,6 +25,21 @@ class SyncSelectionTest {
         assertEquals(chosen.items(),detached.syncSelection(tv).items())
         assertThrows(Problem::class.java){ data.copy(profiles=listOf(home)).syncSelection(tv) }
     }
+    @Test fun networkFiltersTravelOnlyWithSelectedProfiles() {
+        val office=KnownNetwork("Work",ssid="Private")
+        val media=KnownNetwork("Room",ssid="Screen")
+        val source=data.copy(profiles=listOf(
+            work.copy(networkFilters=listOf(NetworkFilter(office))),
+            home.copy(networkFilters=listOf(NetworkFilter(media,true)))
+        )).withNetworks()
+        val exported=source.syncSelection(tv)
+        assertTrue(exported.knownNetworks.isEmpty())
+        val receiver=Snapshot(listOf(Profile("general","Общий",0)),knownNetworks=listOf(media.copy(name="Existing")))
+        val merged=receiver.merged(exported).withNetworks()
+        assertEquals(receiver.knownNetworks,merged.knownNetworks)
+        assertEquals(NetworkFilter(receiver.knownNetworks.first(),true),merged.vpn.single().networkFilters.single())
+    }
+
     @Test fun hiddenArchiveBindingsAreNotStandaloneSources() {
         val old=data.stored.single()
         for(deps in listOf(null,setOf("s:free"))) {

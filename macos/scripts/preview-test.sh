@@ -9,7 +9,7 @@ cp dist/Hvpn.app/Contents/MacOS/hvpnctl "$app/Contents/MacOS/"
 cp -R dist/Hvpn.app/Contents/Resources/ "$app/Contents/Resources/"
 plutil -replace CFBundleIdentifier -string ru.hvpn.preview.test "$app/Contents/Info.plist"
 cat > "$work/account/.hvpn/store.json" <<'JSON'
-{"revision":7,"sources":{},"nodes":{},"state":{"version":2,"profiles":[{"id":"work","name":"Рабочий","type":"openvpn","configs":[{"id":"work0","name":"Демо"}],"authMode":"otp","routing":{"proxy":["test.invalid"]}},{"id":"ai","name":"AI","type":"subscription"},{"id":"personal","name":"Личный","type":"subscription"},{"id":"home","name":"Дом","type":"openvpn"},{"id":"test","name":"Тестовый","type":"subscription"},{"id":"general","type":"direct"}]},"imports":{"work0":{"folder":"bundle-aaaaaaaaaaaaaaaaaaaaaaaa","selected_file":"profile.ovpn"}}}
+{"revision":7,"sources":{},"nodes":{},"state":{"version":2,"knownNetworks":[{"name":"Офис","ssid":"Office"},{"name":"Мастерская","gateway":"192.168.10.1","subnet":"192.168.10.0/24"}],"profiles":[{"id":"work","name":"Рабочий","type":"openvpn","configs":[{"id":"work0","name":"Демо"}],"authMode":"otp","routing":{"proxy":["test.invalid"]}},{"id":"ai","name":"AI","type":"subscription"},{"id":"personal","name":"Личный","type":"subscription"},{"id":"home","name":"Дом","type":"openvpn"},{"id":"test","name":"Тестовый","type":"subscription"},{"id":"general","type":"direct"}]},"imports":{"work0":{"folder":"bundle-aaaaaaaaaaaaaaaaaaaaaaaa","selected_file":"profile.ovpn"}}}
 JSON
 printf 'client\nremote vpn.invalid\nauth-user-pass\n' > "$work/account/.hvpn/bundle-aaaaaaaaaaaaaaaaaaaaaaaa/profile.ovpn"
 xcrun swiftc -sdk "$(xcrun --show-sdk-path)" -module-cache-path "$PWD/build/ModuleCache" \
@@ -41,6 +41,9 @@ assert profiles["personal"]["routingProfileId"].startswith("route-")
 assert profiles["personal"]["routing"]["proxy"]==["192.168.2.0/24"]
 assert not profiles["personal"]["customRouting"]["proxy"]
 duplicate=next(p for p in profiles.values() if p["name"]=="Личный · копия")
+filters=profiles["personal"]["networkFilters"]
+assert filters==duplicate["networkFilters"] and len(filters)==2
+assert not filters[0].get("exclude") and filters[1]["exclude"]
 assert duplicate["routing"]["proxy"]==["domain_suffix:copy.example.org"]
 assert not duplicate.get("routingProfileId") and not duplicate["autoConnect"]
 PYROUTES

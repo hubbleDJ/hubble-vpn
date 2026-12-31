@@ -22,7 +22,8 @@ type request struct {
 	push                               *openvpn.Push
 	background                         bool
 	holdRoutes                         []string
-	AppID                              string `json:",omitempty"`
+	AppID                              string    `json:",omitempty"`
+	WiFi                               *wifiInfo `json:",omitempty"`
 	Path                               string
 	Body                               json.RawMessage `json:",omitempty"`
 	Local                              bool

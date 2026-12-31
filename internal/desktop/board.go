@@ -18,6 +18,7 @@ import (
 
 	"hvpn/catalog"
 	"hvpn/core"
+	"hvpn/internal/homenet"
 	"hvpn/internal/sitecheck"
 )
 
@@ -43,7 +44,7 @@ type configuration struct {
 type profile struct {
 	ID, Type, Username string
 	AutoConnect        bool
-	NetworkRule        string
+	NetworkFilters     []homenet.Filter
 	Configs            []configuration
 	Archive            []server
 	AccessChecks       []accessSite
@@ -98,7 +99,9 @@ type board struct {
 	jobs                    map[string]context.CancelFunc
 	wanted, waitAuth        map[string]bool
 	conditions              map[string]networkDecision
-	probeHome               networkProbe
+	probeNetwork            networkProbe
+	wifi                    wifiInfo
+	wifiUpdated             time.Time
 	retry, measured         map[string]time.Time
 	retryDelay              map[string]time.Duration
 	probeAfter              time.Time
@@ -252,18 +255,23 @@ func (b *board) handle(r request) snapshot {
 	if r.Local && b.a.service && len(r.Body) > 0 {
 		return failure("Служба запущена. Дождись обновления страницы.")
 	}
+	if r.WiFi != nil && (op == "state" || op == "current-network") {
+		b.wifi = *r.WiFi
+		b.wifiUpdated = time.Now().Round(0)
+	}
 	switch op {
-	case "home-network":
-		if b.probeHome == nil {
+	case "current-network":
+		if b.probeNetwork == nil {
 			return failure("Для проверки сети нужна служба Hubble.")
 		}
+		wifi := b.wifi
 		b.mu.Unlock()
-		identity, _ := b.probeHome(b.ctx, nil)
+		n, online := b.probeNetwork(b.ctx, nil, wifi)
 		b.mu.Lock()
-		if identity == "" {
-			return failure("Не удалось определить домашнюю сеть. Подключись к роутеру по Wi-Fi или Ethernet и проверь доступность HTTPS на нём.")
+		if !online {
+			return failure("Подключись к сети Wi-Fi или Ethernet и повтори попытку.")
 		}
-		return panelReply(200, object{"identity": identity})
+		return panelReply(200, object{"network": n})
 	case "preview-source":
 		b.mu.Unlock()
 		pub, msg := b.manage(b.ctx, op, r.Body)

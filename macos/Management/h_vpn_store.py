@@ -305,10 +305,60 @@ def custom_endpoint(value, kind):
     return out
 
 
+def network_pattern(value):
+    item = mapping(value)
+    fields = ('name', 'ssid', 'mac', 'gateway', 'subnet', 'certificate')
+    try:
+        if set(item) - set(fields) - {'exclude'} or type(item.get('exclude', False)) is not bool:
+            raise ValueError()
+        if any(not isinstance(item.get(k, ''), str) or re.search(r'[\0\r\n]', item.get(k, '')) for k in fields):
+            raise ValueError()
+        name = item.get('name', '').strip()
+        if not name or len(name) > 80 or len(item.get('ssid', '').encode()) > 32:
+            raise ValueError()
+        mac, pin = item.get('mac'), item.get('certificate')
+        if mac and (not re.fullmatch('(?:[a-f0-9]{2}:){5}[a-f0-9]{2}', mac)
+                    or int(mac[:2], 16) & 1 or mac == '00:00:00:00:00:00'):
+            raise ValueError()
+        if pin and not re.fullmatch('[a-f0-9]{64}', pin):
+            raise ValueError()
+        if item.get('gateway') or item.get('subnet'):
+            ip, lan = ipaddress.IPv4Address(item.get('gateway', '')), ipaddress.IPv4Network(item.get('subnet', ''))
+            if (ip not in lan or str(lan) != item['subnet'] or not 8 <= lan.prefixlen <= 30 or
+                    not any(ip in ipaddress.IPv4Network(block) for block in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16'))):
+                raise ValueError()
+        pattern = {k: item[k] for k in fields[1:] if item.get(k)}
+        if not pattern:
+            raise ValueError()
+        return dict(pattern, name=name)
+    except ValueError:
+        raise HvpnError('Проверь название и признаки знакомой сети.') from None
+
+
+def profile_filters(p):
+    old = p.get('networkRule', '')
+    if old == '':
+        return sequence(p.get('networkFilters', []), 128)
+    parts = old.split('|') if isinstance(old, str) else []
+    if (len(parts) != 4 or parts[0] not in ('away', 'home') or not all(parts)
+            or p.get('networkFilters') or not re.fullmatch('[a-f0-9]{64}', parts[3])):
+        raise HvpnError('Проверь условия подключения профиля.')
+    return [dict(name='Сеть ' + parts[2], gateway=parts[1], subnet=parts[2],
+                 certificate=parts[3], exclude=parts[0] == 'away')]
+
+
 def validate_state(raw, *, strict=True):
     if not isinstance(raw, dict) or raw.get('version') != 2 or not isinstance(raw.get('profiles'), list) or len(raw['profiles']) > 40:
         raise HvpnError('Некорректное состояние профилей')
     result = default_state()
+    networks = {}
+    def remember(value):
+        item = network_pattern(value)
+        key = tuple((k, v) for k, v in item.items() if k != 'name')
+        return networks.setdefault(key, item)
+    for entry in sequence(raw.get('knownNetworks', []), 128):
+        remember(entry)
+    result['knownNetworks'] = list(networks.values())
     settings = mapping(raw.get('settings', {}))
     result['settings'] = {key: number(settings.get(key, default), low, high)
                           for key, (low, high, default) in SETTINGS.items()}
@@ -349,18 +399,15 @@ def validate_state(raw, *, strict=True):
                    'username': login_name(p.get('username', '')) if kind == 'openvpn' else '',
                    'authMode': 'otp' if p.get('authMode') == 'otp' else 'password', 'configs': [], 'archive': [],
                    'accessChecks': []}
-        network = p.get('networkRule', '')
-        if network != '':
-            try:
-                mode, gateway, subnet, pin = network.split('|')
-                ip, lan = ipaddress.IPv4Address(gateway), ipaddress.IPv4Network(subnet)
-                if (kind == 'direct' or mode not in ('away', 'home') or ip not in lan or
-                        not any(ip in ipaddress.IPv4Network(block) for block in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')) or
-                        not 8 <= lan.prefixlen <= 30 or str(lan) != subnet or not re.fullmatch('[a-f0-9]{64}', pin)):
-                    raise ValueError()
-            except (ValueError, AttributeError):
+        filters = []
+        for entry in profile_filters(p):
+            network = remember(entry)
+            if kind == 'direct' or network in filters or dict(network, exclude=True) in filters or len(networks) > 128:
                 raise HvpnError('Проверь условия подключения профиля.')
-            profile['networkRule'] = network
+            filters.append(dict(network, exclude=True) if entry.get('exclude') else network)
+        if filters:
+            profile['networkFilters'] = filters
+            result['knownNetworks'] = list(networks.values())
         policy = p.get('protocolPolicy', '')
         if policy and kind == 'subscription':
             if not isinstance(policy, str) or len(policy)>512 or not re.fullmatch(r'(auto|only:[a-z0-9]+|priority:[a-z0-9]+(?:[,;][a-z0-9]+)*)', policy):
@@ -1022,6 +1069,8 @@ class HvpnStore:
         with self.lock:
             if type(revision) is not int or revision != self.revision: raise HvpnError('revision_conflict')
             library.prepare(self, state)
+            if 'knownNetworks' not in state:
+                state['knownNetworks'] = self.state.get('knownNetworks', [])
             validated = validate_state(state)
             # Older open tabs must not erase the saved family policy.
             if 'ipMode' not in state.get('settings', {}):
@@ -1042,8 +1091,8 @@ class HvpnStore:
                         p[key] = old_p[key]
                 if old_p and 'icon' not in supplied_profiles[p['id']]:
                     p['icon'] = old_p.get('icon', '')
-                if old_p and old_p.get('networkRule') and 'networkRule' not in supplied_profiles[p['id']]:
-                    p['networkRule'] = old_p['networkRule']
+                if old_p and old_p.get('networkFilters') and not {'networkFilters', 'networkRule'}.intersection(supplied_profiles[p['id']]):
+                    p['networkFilters'] = old_p['networkFilters']
                 if old_p and 'autoConnect' not in supplied_profiles[p['id']]:
                     p['autoConnect'] = old_p.get('autoConnect', False)
                 if (old_p and p['type'] == old_p['type'] == 'openvpn'

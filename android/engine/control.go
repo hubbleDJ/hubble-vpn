@@ -32,7 +32,7 @@ type ruleSet struct {
 }
 type configuredProfile struct {
 	ProtocolPolicy string
-	NetworkRule    string
+	NetworkFilters []homenet.Filter
 	ID, Route      string
 	Checks         []string
 	All            bool
@@ -82,17 +82,17 @@ type selectionResult struct {
 }
 
 type response struct {
-	HomeIdentity   string             `json:",omitempty"`
-	Import         *links.Report      `json:",omitempty"`
-	Services       *sitecheck.Catalog `json:",omitempty"`
-	Ticket         *sitecheck.Ticket  `json:",omitempty"`
-	Collected      bool               `json:",omitempty"`
-	DirectMS       int64              `json:",omitempty"`
-	ExitAt         map[string]int64   `json:",omitempty"`
-	Sites          []siteCheck        `json:",omitempty"`
-	SitesAt        int64              `json:",omitempty"`
-	Observations   []observation      `json:",omitempty"`
-	RetryInSeconds map[string]int     `json:",omitempty"`
+	RouterCertificate string             `json:",omitempty"`
+	Import            *links.Report      `json:",omitempty"`
+	Services          *sitecheck.Catalog `json:",omitempty"`
+	Ticket            *sitecheck.Ticket  `json:",omitempty"`
+	Collected         bool               `json:",omitempty"`
+	DirectMS          int64              `json:",omitempty"`
+	ExitAt            map[string]int64   `json:",omitempty"`
+	Sites             []siteCheck        `json:",omitempty"`
+	SitesAt           int64              `json:",omitempty"`
+	Observations      []observation      `json:",omitempty"`
+	RetryInSeconds    map[string]int     `json:",omitempty"`
 	selectionResult
 	Starts  map[string]*selectionResult `json:",omitempty"`
 	Error   string
@@ -224,7 +224,7 @@ func (e *engine) apply(input config) error {
 		if p.ID == core.General {
 			continue
 		}
-		if !validChecks(p.Checks) || !homenet.Valid(p.NetworkRule) {
+		if !validChecks(p.Checks) || !homenet.ValidFilters(p.NetworkFilters) {
 			return core.ErrConfig
 		}
 		spec := core.Profile{ID: p.ID, ProtocolPolicy: p.ProtocolPolicy}
@@ -480,8 +480,8 @@ func (e *engine) execute(r request, out *response) error {
 		defer func() { e.transport.login = nil }()
 	}
 	switch r.Op {
-	case "home-network":
-		out.HomeIdentity = homenet.Identify(ctx, r.Host, e.up.DialContext)
+	case "router-certificate":
+		out.RouterCertificate = strings.TrimPrefix(homenet.Identify(ctx, r.Host, e.up.DialContext), r.Host+"|")
 		return nil
 	case "services", "refresh-services":
 		if r.Op == "refresh-services" {

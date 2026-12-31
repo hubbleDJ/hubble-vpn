@@ -16,6 +16,23 @@ internal fun JSONObject.list(name:String): List<JSONObject> {
     val a = optJSONArray(name) ?: return emptyList()
     return List(a.length()) { a.getJSONObject(it) }
 }
+internal fun JSONObject.readNetwork()=KnownNetwork(getString("name"),optString("ssid"),optString("mac"),
+    optString("gateway"),optString("subnet"),optString("certificate"))
+internal fun KnownNetwork.json()=JSONObject().put("name",name).apply {
+    if(ssid.isNotEmpty())put("ssid",ssid)
+    if(mac.isNotEmpty())put("mac",mac)
+    if(gateway.isNotEmpty())put("gateway",gateway).put("subnet",subnet)
+    if(certificate.isNotEmpty())put("certificate",certificate)
+}
+internal fun JSONObject.readFilters():List<NetworkFilter> {
+    val legacy=optString("networkRule")
+    if(legacy.isEmpty())return list("networkFilters").map { NetworkFilter(it.readNetwork(),it.optBoolean("exclude")) }
+    val parts=legacy.split('|')
+    require(parts.size==4 && parts.first() in listOf("home","away") && parts.none { it.isEmpty() })
+    val (mode,gateway,subnet,pin)=parts
+    return listOf(NetworkFilter(KnownNetwork("Сеть $subnet",gateway=gateway,subnet=subnet,certificate=pin),mode=="away"))
+}
+
 internal data class Material(val content:String, val subscription:String = "",val originalVless:String = "",val format:String="",
                              val fileRoutes:List<String> = emptyList())
 
@@ -148,7 +165,7 @@ internal class Vault(private val app: Application, replacement:CatalogStorage?=n
                 type=p.getString("type"),lastNode=p.optString("lastNode").ifBlank{null},privateRoute=p.optString("privateRoute").ifBlank { null },route=p.optString("route").ifBlank { null },sources=sources.filterIndexed { i,_-> !p.getJSONArray("sources").getJSONObject(i).optBoolean("archive") },
                 archive=sources.filterIndexed { i,_-> p.getJSONArray("sources").getJSONObject(i).optBoolean("archive") },
                 all=p.optBoolean("all"),autoConnect=p.optBoolean("autoConnect"),username=p.optString("username"),otp=p.optBoolean("otp"),
-                networkRule=p.optString("networkRule"),protocolPolicy=p.optString("protocolPolicy"),checks=p.optJSONArray("checks")?.let { a->List(a.length()){a.getString(it)} }.orEmpty())
+                networkFilters=p.readFilters(),protocolPolicy=p.optString("protocolPolicy"),checks=p.optJSONArray("checks")?.let { a->List(a.length()){a.getString(it)} }.orEmpty())
         }
         val sets=doc.list("sets").map { r ->
             Rules(r.getString("id"),r.getString("name"),R.drawable.i_waypoints,Action.entries.associateWith { action ->
@@ -171,7 +188,7 @@ internal class Vault(private val app: Application, replacement:CatalogStorage?=n
         }
         val geo=doc.optJSONObject("geoNames")?.let { names->names.keys().asSequence().associateWith { names.getString(it) } }.orEmpty()
         return Snapshot(profiles+direct,sets,stored=stored,network=settings,geoNames=geo,databases=doc.optBoolean("databases"),
-            library=library).withLibrary(materials)
+            library=library,knownNetworks=doc.list("knownNetworks").map { it.readNetwork() }).withNetworks().withLibrary(materials)
     }
     fun encode(state:Snapshot,materials:Map<String,Material>,includeStored:Boolean=true,portable:Boolean=false): JSONObject {
         val privateStore=includeStored && !portable
@@ -199,7 +216,8 @@ internal class Vault(private val app: Application, replacement:CatalogStorage?=n
         }
         val profiles=state.vpn.map { p ->
             JSONObject().put("id",p.id).put("name",p.name).put("type",p.type).put("route",p.route).put("privateRoute",p.privateRoute).put("lastNode",p.lastNode).put("all",p.all)
-                .put("networkRule",p.networkRule).put("protocolPolicy",p.protocolPolicy).put("description",p.description).put("icon",p.iconKey).put("checks",JSONArray(p.checks)).put("autoConnect",p.autoConnect).put("username",p.username).put("otp",p.otp)
+                .put("networkFilters",JSONArray(p.networkFilters.map { it.network.json().put("exclude",it.exclude) }))
+                .put("protocolPolicy",p.protocolPolicy).put("description",p.description).put("icon",p.iconKey).put("checks",JSONArray(p.checks)).put("autoConnect",p.autoConnect).put("username",p.username).put("otp",p.otp)
                 .put("sources",JSONArray(p.sources.map { source(it,p) }+p.archive.map { source(it,p,true) }))
         }
         val sets=(if(includeStored) state.sets else state.assignedRules()).map { r ->
@@ -208,6 +226,7 @@ internal class Vault(private val app: Application, replacement:CatalogStorage?=n
             }
         }
         val doc=JSONObject().put("profiles",JSONArray(profiles)).put("sets",JSONArray(sets))
+            .apply { if(privateStore)put("knownNetworks",JSONArray(state.knownNetworks.map { it.json() })) }
             .put("generalRoute",state.profiles.find { it.direct }?.route)
             .put("generalIcon",state.profiles.find { it.direct }?.iconKey)
             .put("generalAutoConnect",state.profiles.find { it.direct }?.autoConnect)

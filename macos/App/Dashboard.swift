@@ -1,5 +1,7 @@
 import AppKit
 import CoreImage
+import CoreWLAN
+import CoreLocation
 import ImageIO
 import UniformTypeIdentifiers
 import Combine
@@ -166,6 +168,8 @@ private final class DashboardWebView: WKWebView {
 
 @MainActor
 final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelegate, WKUIDelegate {
+  private lazy var location = CLLocationManager()
+
   private let serviceBrowser = ServiceBrowser()
   let tray = TrayCache()
   private var transferring = false
@@ -347,6 +351,28 @@ final class Panel: NSObject, WKScriptMessageHandlerWithReply, WKNavigationDelega
     }
     var payload: [String: Any] = ["Action": "panel", "Path": path, "AppID": Bridge.appID,
                                   "Local": request["local"] as? Bool ?? false]
+    #if PREVIEW_TEST
+    if path == "/api/hvpn/current-network" {
+      let network = ["ssid": "Guest", "gateway": "192.168.18.1", "subnet": "192.168.18.0/24",
+                     "mac": "02:22:33:44:55:66", "certificate": String(repeating: "a", count: 64)]
+      replyHandler(["status": 200, "data": ["network": network]], nil)
+      return
+    }
+    #else
+    if path == "/api/hvpn/current-network" || request["observeSSID"] as? Bool == true {
+      if path == "/api/hvpn/current-network", let body = request["body"] as? [String: Any],
+         body["allowSSID"] as? Bool == true, location.authorizationStatus == .notDetermined {
+        location.requestWhenInUseAuthorization()
+      }
+      var wifi = ["SSID": "", "Interface": ""]
+      if location.authorizationStatus == .authorizedAlways,
+         let adapter = CWWiFiClient.shared().interface(), let ssid = adapter.ssid(),
+         let name = adapter.interfaceName {
+        wifi = ["SSID": ssid, "Interface": name]
+      }
+      payload["WiFi"] = wifi
+    }
+    #endif
     if let body = request["body"] as? [String: Any] { payload["Body"] = body }
     #if PREVIEW_TEST
     payload["Action"] = "panel-preview"

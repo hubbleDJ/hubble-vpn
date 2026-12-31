@@ -10,7 +10,7 @@ class WidgetModelTest {
     private fun model(row:Profile,request:Request?=null)=Snapshot(listOf(row,direct)).widgetModel(request)
 
     @Test fun widgetCanStopItsTunnelWhileWaitingForNetworkChange() {
-        val paused=profile.copy(networkPaused=true,networkRule="away|home")
+        val paused=profile.copy(networkPaused=true,networkFilters=listOf(NetworkFilter(KnownNetwork("Lab",ssid="Lab"),true)))
         val state=Snapshot(listOf(paused,direct),running=true)
         assertTrue(state.widgetModel(null,startedByAuto=true).autoActive)
         assertTrue(state.canStopAutoRouting(true))

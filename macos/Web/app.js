@@ -208,6 +208,7 @@ const isBusy = (kind, pid, cid = '') => operationBusy(kind,pid,cid)||(cid
 async function api(path, body) {
   try {
     const message={path,local:readiness.local===true};
+    if(path.startsWith('/api/hvpn/state') && state.profiles?.some(p=>p.autoConnect && p.networkFilters?.some(f=>f.ssid)))message.observeSSID=true;
     if(body!==undefined)message.body=body;
     const {status,data}=await window.webkit.messageHandlers.hvpn.postMessage(message);
     if(status!==200)throw Object.assign(new Error(data.error||'Команда недоступна.'),{status});
@@ -428,7 +429,7 @@ function readRoute() {
   }
   if(parts[0]==='sources')return {page:'sources',id:parts[1]||''};
   if(parts[0]==='routing')return {page:'routing',id:/^(new|route-[a-zA-Z0-9_-]+)$/.test(parts[1]||'')?parts[1]:''};
-  if(parts[0]==='settings')return {page:'settings',tab:['appearance','network','transfer','updates'].includes(parts[1])?parts[1]:settingsSection};
+  if(parts[0]==='settings')return {page:'settings',tab:['appearance','network','known','transfer','updates'].includes(parts[1])?parts[1]:settingsSection};
   if(parts[0]==='priority')return {page:'profiles'};
   return {page:['profiles','geodata','settings','history'].includes(parts[0]) ? parts[0] : 'main'};
 }
@@ -482,10 +483,10 @@ function renderPage(page) {
     case 'sources': return sourcesPage();
     case 'settings': {
       settingsSection=currentRoute.tab;
-      const sections=[['appearance','sliders','Оформление','Прозрачность и фон'],['network','wifi','Сеть','Проверки и обновления'],['transfer','layers','Импорт и экспорт','Файл с паролем или без него'],['updates','refresh','Обновления','Версия приложения']];
+      const sections=[['appearance','sliders','Оформление','Прозрачность и фон'],['network','wifi','Сеть','Проверки и обновления'],['known','wifi','Знакомые сети','Условия подключения профилей'],['transfer','layers','Импорт и экспорт','Файл с паролем или без него'],['updates','refresh','Обновления','Версия приложения']];
       return directoryPage({settings:true,title:'Настройки',
         rows:sections.map(([id,symbol,name,description])=>`<a class="directory-item" href="#settings/${id}"${settingsSection===id?' aria-current="page"':''}>${icon(symbol)}<span><strong>${name}</strong><small>${description}</small></span>${icon('chevron')}</a>`).join(''),
-        detail:settingsSection==='updates'?updatesPage():renderGlobalSettings({...state,settings:globalSettingsDraft||state.settings},{esc,icon,background,section:settingsSection,ipModeStatus,
+        detail:settingsSection==='known'?knownNetworksPage():settingsSection==='updates'?updatesPage():renderGlobalSettings({...state,settings:globalSettingsDraft||state.settings},{esc,icon,background,section:settingsSection,ipModeStatus,
           ipModeSupported:readiness.ipModeControl===true,probeConcurrencySupported:readiness.probeConcurrency===true,geoSupported:readiness.geoUpdates===true,online:daemonOnline})});
     }
     case 'geodata': return renderGeoPage(state,{esc,icon,geodata:geodataStatus,online:daemonOnline&&daemonReady,geoSupported:readiness.geoUpdates===true,
@@ -570,7 +571,7 @@ function connectionState(profile) {
   const r=getRuntime(profile);
   if(!daemonOnline||!daemonReady)return '<span class="connection-state"><span class="status-dot"></span>Состояние неизвестно</span>';
   if(profile.type==='direct')return `<span class="connection-state ${enforcementActive?'live':''}"><span class="status-dot"></span>${enforcementActive?'Правила активны':waitingForNetwork?'Ожидаем сеть':'Маршрутизация не запущена'}</span>`;
-  if(r.networkPaused && r.status==='off')return `<span class="connection-state"><span class="status-dot"></span>${profile.networkRule?.startsWith('away|')?'Пауза дома':'Ожидание домашней сети'}</span>`;
+  if(r.networkPaused && r.status==='off')return `<span class="connection-state"><span class="status-dot"></span>Пауза по условиям сети</span>`;
   if(selectionLabel(r))return `<span class="connection-state connecting">${icon('refresh','spin')}${esc(selectionLabel(r))}</span>`;
   if(connectionPending(profile))return `<span class="connection-state connecting">${icon('refresh','spin')}${reconnecting.has(profile.id)?'Переподключение…':'Подключение…'}</span>`;
   const recovering=recoveryStatus(r);
@@ -2034,7 +2035,7 @@ function editProtocolPolicy(input){
   return true;
 }
 function settingsDraft(p) {
-  if (!settingsDrafts.has(p.id)) settingsDrafts.set(p.id,{protocolPolicy:p.protocolPolicy||"",name:p.name,icon:p.icon||'',description:p.description,authMode:p.authMode,networkMode:p.networkRule?.split('|')[0]||'',homeIdentity:p.networkRule?.split('|').slice(1).join('|')||'',autoConnect:p.autoConnect===true,username:p.username||'',password:credentials.get(p.id)?.password||''});
+  if (!settingsDrafts.has(p.id)) settingsDrafts.set(p.id,{protocolPolicy:p.protocolPolicy||"",name:p.name,icon:p.icon||'',description:p.description,authMode:p.authMode,networkFilters:[...(p.networkFilters||[])],autoConnect:p.autoConnect===true,username:p.username||'',password:credentials.get(p.id)?.password||''});
   return settingsDrafts.get(p.id);
 }
 function iconPicker(p, draft) {
@@ -2055,15 +2056,81 @@ function iconPicker(p, draft) {
     <div class="icon-options" role="radiogroup" aria-labelledby="icon-picker-label">${options.join('')}</div>
   </div>`;
 }
+const networkTraits = [
+  ['ssid','Название Wi-Fi (SSID)'],['mac','MAC-адрес шлюза'],
+  ['gateway','IP шлюза и подсеть'],['certificate','SHA-256 сертификата роутера']
+];
+function traitValue(n,key) {
+  return key==='gateway' && n.gateway ? n.gateway+' · '+n.subnet : n[key]||'';
+}
+function sameNetwork(a,b) {
+  return networkTraits.every(([key])=>traitValue(a,key)===traitValue(b,key));
+}
+function networkSummary(n) {
+  return networkTraits.map(([key])=>traitValue(n,key)).filter(Boolean).join(' · ');
+}
+function knownNetworksPage() {
+  const nets=state.knownNetworks||[];
+  return `<div class="heading"><h1>Знакомые сети</h1>
+    <button class="button primary" data-action="add-network" ${pendingSaves?'disabled':''}>${icon('plus')}Добавить текущую</button></div>
+    <section class="panel settings-panel"><p>Выбери признаки сети, затем укажи в настройках профиля, где он должен подключаться.</p>
+    ${nets.length?nets.map((n,i)=>{
+      const users=state.profiles.filter(p=>p.networkFilters?.some(f=>sameNetwork(n,f)));
+      return `<div class="settings-divider"></div><div class="editor-foot"><h3>${esc(n.name)}</h3>
+        <button class="button" data-action="remove-network" data-index="${i}" ${users.length||pendingSaves?'disabled':''}>${icon('trash')}Удалить</button></div>
+        ${networkTraits.filter(([k])=>n[k]).map(([k,label])=>`<p style="overflow-wrap:anywhere">${label} · ${esc(traitValue(n,k))}</p>`).join('')}
+        ${users.length?`<small>Для удаления сначала сними фильтр в профилях · ${users.map(p=>`<a href="#profile/${esc(p.id)}/settings">${esc(p.name)}</a>`).join(', ')}</small>`:''}`;
+    }).join(''):'<p class="auto-connect-help">Пока нет знакомых сетей.</p>'}</section>`;
+}
+async function addNetwork(button,allowSSID=false) {
+  button.disabled=true;
+  const previous=modal.querySelector('#network-name')?.value;
+  try {
+    const {network:n}=await api('/api/hvpn/current-network',{allowSSID});
+    if(!button.isConnected && (allowSSID || currentRoute.tab!=='known'))return;
+    if(!n)throw new Error('Служба не вернула данные сети.');
+    modalDraft={mode:'network'};
+    modal.innerHTML=modalHeader('Добавить текущую сеть','Для совпадения нужны все отмеченные признаки. SSID и адреса могут повторяться в разных сетях.')+
+      `<form class="modal-form"><div class="modal-body">
+      <label class="field"><span>Название сети</span><input id="network-name" class="input" required maxlength="80" name="title" value="${esc(previous??n.ssid??'')}" placeholder="Например, Офис"></label>
+      ${networkTraits.map(([k,label])=>`<label class="auto-connect-setting"><span><strong>${label}</strong>
+        <small style="overflow-wrap:anywhere">${esc(traitValue(n,k)||'Недоступно')}</small></span>
+        <input type="checkbox" role="switch" name="${k}" ${!n[k]?'disabled':k==='gateway'||k==='certificate'?'checked':''}></label>`).join('')}
+      ${!n.ssid?'<small>Для SSID подключись к Wi-Fi и разреши геолокацию Hubble в macOS.</small><button type="button" class="button" data-action="request-ssid">Запросить доступ и обновить</button>':''}
+      <div role="alert" class="form-error"></div></div><div class="modal-foot">
+      <button type="button" class="button" data-action="close-modal">Отмена</button>
+      <button class="button primary" type="submit">Добавить</button></div></form>`;
+    const form=modal.querySelector('form');
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const data=new FormData(form),item={name:data.get('title').trim()};
+      const error=message=>form.querySelector('[role=alert]').textContent=message;
+      for(const [k] of networkTraits)if(data.has(k))item[k]=n[k];
+      if(item.gateway)item.subnet=n.subnet;
+      if(!item.name||Object.keys(item).length===1)return error('Укажи название и выбери хотя бы один признак.');
+      const nets=state.knownNetworks||[];
+      if(nets.some(net=>sameNetwork(net,item)))return error('Сеть с такими признаками уже есть.');
+      if(nets.some(net=>net.name===item.name))return error('Выбери другое название.');
+      const submit=form.querySelector('[type=submit]');
+      submit.disabled=true;
+      if(await persist({...state,knownNetworks:[...nets,item]})){if(form.isConnected)closeModal();}
+      else error('Сеть не сохранена. Проверь связь со службой.');
+      submit.disabled=false;
+    };
+    openModal();
+  } catch(error){toast(error.message,true);}
+  finally{button.disabled=false;}
+}
 function networkFields(p,d) {
-  const [,subnet]=d.homeIdentity.split('|');
   return `<div class="settings-divider"></div><h2>Условия подключения</h2>
-    <div class="field-grid"><label class="field"><span>Автоподключение</span>
-      <select name="networkMode">${[['','В любой сети'],['away','Вне дома'],['home','Только дома']].map(([value,label])=>`<option value="${value}"${d.networkMode===value?' selected':''}>${label}</option>`).join('')}</select>
-    </label><div class="field"><span>${subnet?'Домашняя сеть · '+esc(subnet):'Домашняя сеть'}</span>
-      <button type="button" class="button" data-action="remember-home" data-profile="${esc(p.id)}">${subnet?'Заменить текущей сетью':'Запомнить текущую сеть'}</button>
-    </div></div>
-    <p class="auto-connect-help">Запомни сеть дома по Wi-Fi или Ethernet. В режиме «Вне дома» этот профиль отключится дома и подключится при уходе. Для работы условий включи автоподключение.</p>`;
+    <p class="auto-connect-help">Автоподключение действует во всех сетях или только в выбранных. Исключения имеют приоритет.</p>
+    ${(state.knownNetworks||[]).map((n,i)=>{
+      const filter=d.networkFilters.find(f=>sameNetwork(f,n));
+      const mode=filter?(filter.exclude?'exclude':'include'):'';
+      return `<label class="auto-connect-setting"><span><strong>${esc(n.name)}</strong><small style="overflow-wrap:anywhere">${esc(networkSummary(n))}</small></span>
+        <select data-network="${i}" style="width:185px;flex-shrink:0">${[['','Без условия'],['include','Применять'],['exclude','Не применять']].map(([key,title])=>`<option value="${key}" ${mode===key?'selected':''}>${title}</option>`).join('')}</select></label>`;
+    }).join('')}
+    <a class="button" href="#settings/known">Знакомые сети ${icon('chevron')}</a>`;
 }
 function autoConnectField(p,d){
   const supported=readiness.autoConnect===true&&!readiness.safeMode;
@@ -2610,7 +2677,6 @@ async function saveRoutes(p) {
 }
 async function saveSettings(form) {
   const p=findProfile(form.dataset.profile),d=settingsDraft(p);
-  if(p.type!=='direct' && d.networkMode && !d.homeIdentity){document.getElementById('settings-error').textContent='Сначала запомни домашнюю сеть.';return;}
   if(!d.name.trim()){document.getElementById('settings-error').textContent='Укажи название профиля.';return;}
   if(p.type==='subscription'){
     if(d.protocolPolicy?.endsWith(':')){document.getElementById('settings-error').textContent='Разреши хотя бы один протокол.';return;}
@@ -2619,7 +2685,7 @@ async function saveSettings(form) {
   p.name=d.name.trim();p.description=d.description.trim();p.authMode=d.authMode;
   p.icon=profileIconId(d.icon);
   if(readiness.autoConnect===true)p.autoConnect=d.autoConnect===true;
-  if(p.type!=='direct')p.networkRule=d.networkMode?d.networkMode+'|'+d.homeIdentity:'';
+  if(p.type!=='direct')p.networkFilters=d.networkFilters;
   if(p.type==='openvpn'){p.username=d.username.trim();credentials.set(p.id,{password:d.authMode==='password'?d.password:''});cardAuthDrafts.delete(p.id);}
   if(await persist()){addEvent('Настройки профиля сохранены',p.name);render();toast('Настройки сохранены.');}
 }
@@ -2972,19 +3038,13 @@ document.addEventListener('click',async event=>{
     if(action==='edit-source'||action==='delete-source')return editSource(source,action==='delete-source');
     return command(action,'',{configId:source.id,serverId:button.dataset.server||''});
   }
-  if(action==='remember-home' && p){
-    button.disabled=true;
-    const draft=settingsDraft(p);
-    try{
-      const data=await api('/api/hvpn/home-network',{});
-      if(!data.identity)throw new Error('Не удалось определить домашнюю сеть.');
-      draft.homeIdentity=data.identity;
-      draft.networkMode||='away';
-      draft.autoConnect=true;
-      render();
-      toast('Сеть определена. Сохрани настройки профиля.');
-    }catch(error){toast(error.message);}
-    finally{button.disabled=false;}
+  if(action==='add-network'||action==='request-ssid')return addNetwork(button,action==='request-ssid');
+  if(action==='remove-network'){
+    const n=state.knownNetworks[Number(button.dataset.index)];
+    if(!n||state.profiles.some(p=>p.networkFilters?.some(f=>sameNetwork(n,f))))return;
+    if(await persist({...state,knownNetworks:state.knownNetworks.filter(v=>v!==n)})){
+      for(const d of settingsDrafts.values())d.networkFilters=d.networkFilters.filter(f=>!sameNetwork(f,n));
+    }
     return;
   }
   if(action==='reset-appearance'){
@@ -3240,10 +3300,11 @@ document.addEventListener('change',event=>{
   if(input.id==='profile-filter'){filterType=input.value;document.getElementById('profiles-list').innerHTML=profileRows();}
   if(input.dataset.geoChoice){const draft=editorDraft(input);if(draft){const key=input.dataset.tab;draft.geo[key]=input.checked?[...new Set([...draft.geo[key],input.dataset.geoChoice])]:draft.geo[key].filter(id=>id!==input.dataset.geoChoice);render();}}
   if(input.closest('#geo-form'))geoFormDraft=Object.fromEntries(new FormData(input.closest('#geo-form')));
-  if(input.name==='networkMode' && input.form?.id==='profile-settings'){
-    const d=settingsDraft(findProfile(input.form.dataset.profile));
-    d.networkMode=input.value;
-    if(d.networkMode){d.autoConnect=true;render();}
+  if(input.matches('select[data-network]') && input.form?.id==='profile-settings'){
+    const d=settingsDraft(findProfile(input.form.dataset.profile)),n=state.knownNetworks[Number(input.dataset.network)];
+    d.networkFilters=d.networkFilters.filter(f=>!sameNetwork(f,n));
+    if(input.value){d.networkFilters.push({...n,exclude:input.value==='exclude'});d.autoConnect=true;}
+    render();
   }
   if(input.id==='settings-auth'){const p=findProfile(currentRoute.id);if(p){settingsDraft(p).authMode=input.value;render();}}
   if(input.name==='icon' && input.form?.id==='profile-settings')render();
@@ -3375,7 +3436,7 @@ window.hvpnMenu=async function(action,id,configId){
   if(action==='auto-start'||action==='auto-stop'){
     if(!daemonOnline||!daemonReady||readiness.local)return menuSnapshot();
     const start=action==='auto-start', issues=[];
-    if(start && !enforcementActive && !waitingForNetwork && state.profiles.some(p=>p.autoConnect && p.networkRule)){
+    if(start && !enforcementActive && !waitingForNetwork && state.profiles.some(p=>p.autoConnect && p.networkFilters?.length)){
       await command('start-routing','general');
       return menuSnapshot();
     }

@@ -67,7 +67,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
     }
 }
 
-@Composable private fun NetworkChoice(label:String,value:String,options:List<String>,choose:(Int)->Unit) {
+@Composable internal fun NetworkChoice(label:String,value:String,options:List<String>,choose:(Int)->Unit) {
     var open by remember { mutableStateOf(false) }
     Hit(Modifier.fillMaxWidth(),label=label,onClick={open=true}) {
         NetworkRow(label) { width ->
@@ -87,6 +87,8 @@ import androidx.compose.ui.window.SecureFlagPolicy
 @Composable fun NetworkControls(vm:ScreenModel) {
     val s=vm.data.network ?: return
     var edit by remember { mutableStateOf(false) }
+    KnownNetworksButton(vm)
+    V(8)
     Btn("Сеть и выбор сервера",R.drawable.i_slidershorizontal,Modifier.fillMaxWidth()){edit=true}
     V(6);T("${s.ipMode.uppercase()} · порог ${s.threshold} мс · проверка каждые ${s.interval} с",13,Muted)
     if(!edit)return

@@ -1,4 +1,4 @@
-// Package homenet identifies a physical LAN, independent of Wi-Fi names and VPN routes.
+// Package homenet matches user-selected properties of the physical network.
 package homenet
 
 import (
@@ -34,13 +34,92 @@ func Valid(rule string) bool {
 	return err == nil && strings.ToLower(s[3]) == s[3]
 }
 
-// Unknown networks never grant a home exemption.
-func Allows(rule, identity string) bool {
-	if rule == "" {
-		return true
+// Network is both an observation and a pattern. A missing observation never
+// satisfies a selected field. Names are labels only, not identifiers.
+type Network struct {
+	Name        string `json:"name,omitempty"`
+	SSID        string `json:"ssid,omitempty"`
+	MAC         string `json:"mac,omitempty"`
+	Gateway     string `json:"gateway,omitempty"`
+	Subnet      string `json:"subnet,omitempty"`
+	Certificate string `json:"certificate,omitempty"`
+}
+type Filter struct {
+	Network
+	Exclude bool `json:"exclude,omitempty"`
+}
+
+func Legacy(rule string) []Filter {
+	if !Valid(rule) || rule == "" {
+		return nil
 	}
-	mode, home, _ := strings.Cut(rule, "|")
-	return Valid(rule) && ((mode == "home") == (identity == home))
+	s := strings.Split(rule, "|")
+	return []Filter{{Network: Network{Name: "Сеть " + s[2], Gateway: s[1], Subnet: s[2], Certificate: s[3]}, Exclude: s[0] == "away"}}
+}
+
+func ValidFilters(filters []Filter) bool {
+	if len(filters) > 128 {
+		return false
+	}
+	seen := map[Network]bool{}
+	for _, f := range filters {
+		n := f.Network
+		if strings.TrimSpace(n.Name) == "" || len([]rune(n.Name)) > 80 || len(n.SSID) > 32 || strings.ContainsAny(n.Name+n.SSID, "\r\n\x00") {
+			return false
+		}
+		n.Name = ""
+		if n == (Network{}) || seen[n] {
+			return false
+		}
+		seen[n] = true
+		if n.MAC != "" {
+			m, err := net.ParseMAC(n.MAC)
+			if err != nil || len(m) != 6 || m.String() != n.MAC || m[0]&1 != 0 || n.MAC == "00:00:00:00:00:00" {
+				return false
+			}
+		}
+		if n.Gateway != "" || n.Subnet != "" {
+			if Link(n.Gateway, n.Subnet) != n.Gateway+"|"+n.Subnet {
+				return false
+			}
+		}
+		if n.Certificate != "" {
+			if _, err := hex.DecodeString(n.Certificate); err != nil || len(n.Certificate) != 64 || strings.ToLower(n.Certificate) != n.Certificate {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (n Network) matchesLink(o Network) bool {
+	return (n.SSID == "" || n.SSID == o.SSID) && (n.MAC == "" || n.MAC == o.MAC) &&
+		(n.Gateway == "" || n.Gateway == o.Gateway && n.Subnet == o.Subnet)
+}
+
+func NeedsCertificate(filters []Filter, o Network) bool {
+	for _, f := range filters {
+		if f.Certificate != "" && f.matchesLink(o) {
+			return true
+		}
+	}
+	return false
+}
+
+func Allows(filters []Filter, o Network) bool {
+	var restricted, allowed bool
+	for _, f := range filters {
+		if !f.Exclude {
+			restricted = true
+		}
+		if f.matchesLink(o) && (f.Certificate == "" || f.Certificate == o.Certificate) {
+			if f.Exclude {
+				return false
+			}
+			allowed = true
+		}
+	}
+	return !restricted || allowed
 }
 
 type Dial func(context.Context, string, string) (net.Conn, error)

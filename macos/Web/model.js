@@ -372,7 +372,7 @@ export function normalizeState(value) {
       username: type === 'openvpn' ? text(own(candidate, 'username'), 128) : '',
       authMode: own(candidate, 'authMode') === 'otp' ? 'otp' : 'password', example: own(candidate, 'example') === true,
       autoConnect: own(candidate, 'autoConnect') === true,
-      networkRule: text(own(candidate,'networkRule'),128),
+      networkFilters: Array.isArray(candidate.networkFilters) ? candidate.networkFilters.filter(record) : [],
     });
   }
   const general = own(value, 'profiles').find(candidate => record(candidate) && own(candidate, 'id') === 'general');
@@ -384,6 +384,7 @@ export function normalizeState(value) {
   profiles.push({...generalProfile(generalRouting, general && own(general, 'accessChecks'),
     general && own(general, 'autoConnect'), general && own(general, 'icon')), ...routingBinding(general, geoCatalog)});
   return { version: 2, schemaRevision: SCHEMA_REVISION, geoCatalog,
+    knownNetworks: Array.isArray(value.knownNetworks) ? value.knownNetworks.filter(record) : [],
     settings: normalizeSettings(own(value, 'settings')), profiles };
 }
 export function createId(prefix = 'profile') {

@@ -295,6 +295,26 @@ func syncOrigin(row object) string {
 	return text(row, "id")
 }
 
+func importedFilters(p object) ([]homenet.Filter, error) {
+	raw, exists := p["networkFilters"]
+	if rule := text(p, "networkRule"); rule != "" {
+		if exists || !homenet.Valid(rule) {
+			return nil, badArchive
+		}
+		return homenet.Legacy(rule), nil
+	}
+	if !exists {
+		return []homenet.Filter{}, nil
+	}
+	var filters []homenet.Filter
+	decoder := json.NewDecoder(strings.NewReader(compact(raw)))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&filters) != nil || filters == nil || !homenet.ValidFilters(filters) {
+		return nil, badArchive
+	}
+	return filters, nil
+}
+
 func readArchive(data []byte, stage bool) (object, error) {
 	var a archive
 	if json.Unmarshal(data, &a) != nil || a.Version != 1 || a.Profiles == nil || a.Routes == nil || a.Geo == nil || len(a.Library) > 4000 || len(a.Profiles) > 40 || len(a.Routes) > 1000 || len(a.Geo) > 200 {
@@ -305,9 +325,12 @@ func readArchive(data []byte, stage bool) (object, error) {
 		if len(list(p, "configs")) > 100 {
 			return nil, badArchive
 		}
-		if !homenet.Valid(text(p, "networkRule")) {
-			return nil, badArchive
+		filters, err := importedFilters(p)
+		if err != nil {
+			return nil, err
 		}
+		p["networkFilters"] = filters
+		delete(p, "networkRule")
 		for _, v := range list(p, "configs") {
 			c, _ := v.(object)
 			id := text(c, "id")
@@ -580,7 +603,7 @@ func readArchive(data []byte, stage bool) (object, error) {
 			saved()
 			continue
 		}
-		profiles = append(profiles, object{"id": fresh("profile"), "syncOrigin": syncOrigin(p), "checks": checks, "protocolPolicy": text(p, "protocolPolicy"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect"), "networkRule": text(p, "networkRule"), "username": text(p, "username"), "otp": text(p, "authMode") == "otp", "all": (kind == "wireguard" || kind == "ssh") && flag(obj(p, "custom"), "all") && route != "", "name": name, "type": map[string]string{"wireguard": "WireGuard", "subscription": "Подписки", "ssh": "SSH", "bypass": "Напрямую", "openvpn": "OpenVPN"}[kind], "route": route, "privateRoute": private, "sources": sources})
+		profiles = append(profiles, object{"id": fresh("profile"), "syncOrigin": syncOrigin(p), "checks": checks, "protocolPolicy": text(p, "protocolPolicy"), "icon": text(p, "icon"), "description": text(p, "description"), "autoConnect": flag(p, "autoConnect"), "networkFilters": p["networkFilters"], "username": text(p, "username"), "otp": text(p, "authMode") == "otp", "all": (kind == "wireguard" || kind == "ssh") && flag(obj(p, "custom"), "all") && route != "", "name": name, "type": map[string]string{"wireguard": "WireGuard", "subscription": "Подписки", "ssh": "SSH", "bypass": "Напрямую", "openvpn": "OpenVPN"}[kind], "route": route, "privateRoute": private, "sources": sources})
 	}
 	if stage && a.Databases != nil && stageDatabases(a.Databases) != nil {
 		return nil, badArchive
