@@ -109,38 +109,37 @@ import androidx.compose.ui.unit.*
         V(if(tv) 8 else 20)
         if(!split) Caption(if(profiles) "Приоритет подключения" else "Наборы правил",
             if(profiles) vm.data.profiles.size.toString() else vm.data.sets.size.toString())
-        val items=if(profiles) vm.data.profiles.map { it.id to it.name } else vm.data.sets.map { it.id to it.name }
-        val shown=items.filter { it.second.contains(query,true) }
         Scroll(Modifier.weight(1f).fillMaxWidth(),"directory-$profiles") {
-            if(shown.isEmpty()) Hint(if(items.isEmpty() && !profiles)"Здесь появятся созданные наборы правил." else "Ничего не найдено")
-            for((id,name) in shown) key(id) {
-                val p=vm.data.profiles.find { it.id==id && profiles }
-                val set=vm.data.sets.find { it.id==id && !profiles }
-                val selected=split && id==if(profiles) vm.here.profile else vm.here.set
-                val open={vm.leave { if(profiles) vm.selectProfile(id,tv || split) else vm.selectSet(id) }}
-                Hit(Modifier.fillMaxWidth().heightIn(min=when {tv->60;split->72;profiles->82;else->100}.dp),
-                    (if(profiles) "profile-" else "set-")+id,"Открыть $name",selected,onClick=open) {
-                    H(7)
-                    if(!split && p!=null) { I(if(p.direct) R.drawable.i_lockkeyhole else R.drawable.i_gripvertical,Muted,16);H(13) }
-                    I(p?.icon ?: set!!.icon,if(selected || p?.connected==true) Accent else Secondary,if(split) 19 else 22);H(12)
-                    Column(Modifier.weight(1f).padding(vertical=7.dp)) {
-                        T(name,if(split) 15 else 16,Ink,550);V(4)
-                        T(p?.type ?: set!!.count.rulesLabel(),13,Muted)
+            if(profiles) ProfileRows(vm,query)
+            else {
+                val shown=vm.data.sets.filter { it.name.contains(query,true) }
+                if(shown.isEmpty()) Hint(if(vm.data.sets.isEmpty())"Здесь появятся созданные наборы правил." else "Ничего не найдено")
+                for(set in shown) key(set.id) {
+                    val selected=split && set.id==vm.here.set
+                    Hit(Modifier.fillMaxWidth().heightIn(min=when {tv->60;split->72;else->100}.dp),
+                        "set-"+set.id,"Открыть ${set.name}",selected,onClick={vm.leave { vm.selectSet(set.id) }}) {
+                        H(7);I(set.icon,if(selected) Accent else Secondary,if(split) 19 else 22);H(12)
+                        Column(Modifier.weight(1f).padding(vertical=7.dp)) {
+                            T(set.name,if(split) 15 else 16,Ink,550);V(4)
+                            T(set.count.rulesLabel(),13,Muted)
+                        }
+                        if(!split) vm.data.profiles.firstOrNull{it.route==set.id}?.let { T("В профиле ${it.name}",13,Accent) }
+                        if(!split || tv) I(R.drawable.i_chevronright,Muted,16)
+                        H(6)
                     }
-                    if(!split && p?.connected==true && !p.direct) T(p.latency.ms(),14,Good)
-                    if(!split && set!=null) vm.data.profiles.firstOrNull{it.route==id}?.let { T("В профиле ${it.name}",13,Accent) }
-                    if(split && p?.connected==true && !p.direct) Dot()
-                    else if(p?.direct==true && split) I(R.drawable.i_lockkeyhole,Muted,15)
-                    else if(!split || tv) I(R.drawable.i_chevronright,Muted,16)
-                    H(6)
+                    if(!split) Line()
                 }
-                if(!split) Line()
+                if(!split) Order()
             }
-            if(!profiles && !split) Order()
         }
         if(!tv) {
             Line()
-            Hint(if(profiles) "Чем выше профиль, тем выше приоритет." else "«Игнор» передаёт запрос дальше.")
+            Hint(when {
+                !profiles -> "«Игнор» передаёт запрос дальше."
+                vm.data.vpn.size<2 -> "Чем выше профиль, тем выше приоритет."
+                query.isNotEmpty() -> "Очисти поиск, чтобы изменить порядок профилей."
+                else -> "Чем выше профиль, тем выше приоритет. Перетащи его за точечный значок слева."
+            })
         }
         if(!split || (tv && !profiles)) Btn(if(profiles) "Добавить профиль" else "Создать набор",
             R.drawable.i_plus,Modifier.fillMaxWidth(),!split,click=create)

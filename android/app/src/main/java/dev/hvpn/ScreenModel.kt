@@ -374,14 +374,9 @@ class ScreenModel(application: Application, private val saved: SavedStateHandle)
         val s=profile.sources[here.source]
         updateSource(here.source,s.copy(servers=s.servers.toMutableList().apply { set(index,next) }))
     }
-    fun move(p:Profile,delta:Int) {
-        val items=data.profiles.toMutableList()
-        val i=items.indexOf(p)
-        if(!p.direct && i>=0 && i+delta in 0 until items.lastIndex) {
-            items.removeAt(i)
-            items.add(i+delta,p)
-            persist(data.copy(profiles=items))
-        }
+    fun moveProfile(id:String, targetId:String, done:()->Unit={}) {
+        if(request!=null)return
+        data.reorderProfile(id,targetId)?.let { persist(it,done) }
     }
 
     // Keep only small view state and changed rules. Never persist a URL or a full server list.

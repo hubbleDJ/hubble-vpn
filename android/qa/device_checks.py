@@ -105,6 +105,35 @@ def remote():
     print("OK settings persistence and D-pad")
 
 
+def priority():
+    layout("1080x2520", 436)
+    start(6)
+
+    def center(label):
+        left, top, right, bottom = map(int, re.findall(r"\d+", find(label).get("bounds")))
+        return (left + right) // 2, (top + bottom) // 2
+
+    def check_order(*expected):
+        time.sleep(.5)
+        names = [node.get("text") for node in tree().iter("node")
+                 if node.get("text") in (*expected, "Общий")]
+        assert names == [*expected, "Общий"], names
+
+    tap("Выше · AI")
+    check_order("AI", "Рабочий", "Личный", "Белые списки")
+    x, y = center("Перетащить AI")
+    _, end = center("Перетащить Белые списки")
+    shell("input", "swipe", x, y, x, end, 800)
+    check_order("Рабочий", "Личный", "Белые списки", "AI")
+    tap("Открыть AI")
+    find("Приоритет · 4 из 4")
+    tap("Выше")
+    find("Приоритет · 3 из 4")
+    tap("Ниже")
+    find("Приоритет · 4 из 4")
+    print("OK profile priority, drag, fixed direct profile and details")
+
+
 def phone():
     layout("1080x2520", 436)
     start()
@@ -275,5 +304,5 @@ def wallpaper():
 
 
 if __name__ == "__main__":
-    {"remote": remote, "phone": phone, "results": results, "edge": edge_cases,
+    {"remote": remote, "phone": phone, "priority": priority, "results": results, "edge": edge_cases,
      "wallpaper": wallpaper}[sys.argv[1]]()

@@ -81,8 +81,7 @@ import androidx.compose.ui.unit.*
                 settings=false
                 vm.leave { copying=true }
             }
-            Btn("Выше",R.drawable.i_arrowup,Modifier.fillMaxWidth(),enabled=vm.data.vpn.indexOf(p)>0){vm.move(p,-1)}
-            Btn("Ниже",R.drawable.i_arrowdown,Modifier.fillMaxWidth(),enabled=vm.data.vpn.indexOf(p)<vm.data.vpn.lastIndex){vm.move(p,1)}
+            ProfilePosition(p,dialog=true)
             Btn("Добавить источник",R.drawable.i_plus,Modifier.fillMaxWidth()){settings=false;add=true}
             }
             if(!vm.client.demo && (!p.needsAuth || p.hasCondition)) Row(verticalAlignment=Alignment.CenterVertically) {
@@ -141,6 +140,7 @@ import androidx.compose.ui.unit.*
         }
         return
     }
+    if(summary || vm.here.page==Page.SOURCES) ProfilePosition(p)
     if(!vm.client.demo && summary && p.sources.isEmpty()) {
         LibraryButton(p)
         V(14);Btn("Добавить конфигурацию",R.drawable.i_plus,Modifier.fillMaxWidth(),primary=true){add=true}
